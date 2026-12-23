@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+#### 🚀 Updates
+
+- Added a `JsonLdFormat`, behind the `json` feature, that loads `.jsonld` files, using their
+  `@context` to work out which setting each key refers to, so that aliased, prefixed, and full IRI
+  keys all reach the right one. Values are read as plain JSON.
+  - It isn't registered by default, as it needs the vocabulary IRI that your setting names are
+    appended to. Add it with
+    `ConfigLoader::add_format(JsonLdFormat::new("https://example.com/config#"))`.
+  - Contexts are never fetched. Use `JsonLdFormat::with_context` to register the document of each
+    URL that a `@context` may refer to.
+  - This is a basic subset of JSON-LD, not a conforming processor. It supports terms, prefixes,
+    `@vocab`, `@id`, and `@type`, while an unsupported feature, like `@graph`, is an error.
+- Updated the error for a `.jsonld` file that no format accepts to explain how to add a
+  `JsonLdFormat`.
+
 #### ⚙️ Internal
 
 - Updated dependencies.

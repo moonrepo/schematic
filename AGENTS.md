@@ -553,6 +553,15 @@ These were deliberated and settled. If something looks wrong, it probably isn't.
   breaks markdown lists and paragraph breaks. A block comment (`/** ... */`) arrives as a single
   multi-line attribute value, so its leading `*` is a continuation marker and gets stripped; a `///`
   line arrives as its own attribute, so a `*` there is markdown and survives.
+- **JSON-LD only resolves keys.** `JsonLdFormat` renames each key to the setting its IRI refers to,
+  the vocabulary IRI followed by the serde name, and leaves values as written. It doesn't expand and
+  compact the document, as that loses what configs depend on: `"a"` and `["a"]` expand alike, nested
+  arrays are flattened, and nulls are dropped. It's a basic subset, so an unsupported keyword or
+  feature is an error, and a context is never fetched, only registered through `with_context`. A key
+  of another vocabulary keeps its full IRI rather than its short name, as `https://schema.org/name`
+  must never reach a `name` setting. An `@vocab` that uses a prefix defined by the same object is an
+  error, although the specification allows it: the prefix isn't defined yet, so it's read as
+  the scheme of an absolute IRI, which would silently give every key the wrong one.
 
 ## Gotchas
 

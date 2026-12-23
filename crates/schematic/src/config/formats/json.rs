@@ -6,6 +6,24 @@ use miette::NamedSource;
 use serde::de::DeserializeOwned;
 use std::path::Path;
 
+pub(super) fn prepare_content(source: &Source, content: &str) -> Result<String, ConfigError> {
+    let mut content = String::from(content);
+
+    json_strip_comments::strip(&mut content).map_err(|error| {
+        ConfigError::JsonStripCommentsFailed {
+            file: source.get_file_name().to_owned(),
+            error: Box::new(error),
+        }
+    })?;
+
+    // A file of only whitespace or comments is empty, like it is for other formats
+    if content.trim().is_empty() {
+        content = String::from("{}");
+    }
+
+    Ok(content)
+}
+
 #[derive(Default)]
 pub struct JsonFormat {}
 
@@ -22,19 +40,7 @@ impl<T: DeserializeOwned> SourceFormat<T> for JsonFormat {
         content: &str,
         _cache_path: Option<&Path>,
     ) -> Result<T, ConfigError> {
-        let mut content = String::from(content);
-
-        json_strip_comments::strip(&mut content).map_err(|error| {
-            ConfigError::JsonStripCommentsFailed {
-                file: source.get_file_name().to_owned(),
-                error: Box::new(error),
-            }
-        })?;
-
-        // A file of only whitespace or comments is empty, like it is for other formats
-        if content.trim().is_empty() {
-            content = String::from("{}");
-        }
+        let content = prepare_content(source, content)?;
 
         let de = &mut serde_json::Deserializer::from_str(&content);
 

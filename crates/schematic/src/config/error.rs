@@ -189,9 +189,11 @@ pub enum ConfigError {
 impl ConfigError {
     /// An error for a source that no format parses, whose help names the
     /// feature that adds one for its extension, as none is enabled by default.
+    /// JSON-LD also has to be added to the loader, as only the app knows the
+    /// vocabulary it needs.
     pub(crate) fn no_matching_format(src: impl Into<String>, ext: Option<&str>) -> Self {
         let feature = match ext.unwrap_or_default() {
-            "json" | "jsonc" => Some(("json", cfg!(feature = "json"))),
+            "json" | "jsonc" | "jsonld" => Some(("json", cfg!(feature = "json"))),
             "pkl" => Some(("pkl", cfg!(feature = "pkl"))),
             "ron" => Some(("ron", cfg!(feature = "ron"))),
             "toml" => Some(("toml", cfg!(feature = "toml"))),
@@ -199,12 +201,17 @@ impl ConfigError {
             _ => None,
         };
 
-        let help = match feature {
-            Some((feature, false)) => format!(
+        let help = match (ext, feature) {
+            (Some("jsonld"), Some((_, true))) => "Add a `JsonLdFormat` with `ConfigLoader::add_format`. `ConfigLoader::new` doesn't register one, as it needs your vocabulary IRI.".into(),
+            (Some("jsonld"), Some((feature, false))) => format!(
+                "Enable the {} feature of schematic, then add a `JsonLdFormat` with `ConfigLoader::add_format`. `ConfigLoader::new` doesn't register one, as it needs your vocabulary IRI.",
+                feature.style(Style::Id)
+            ),
+            (_, Some((feature, false))) => format!(
                 "Enable the {} feature of schematic, which adds a format for it.",
                 feature.style(Style::Id)
             ),
-            _ => "Is there a format registered for the file extension? ConfigLoader::new registers one for each format feature that's enabled.".into(),
+            _ => "Is there a format registered for the file extension? `ConfigLoader::new` registers one for each format feature that's enabled.".into(),
         };
 
         ConfigError::NoMatchingFormat {

@@ -1,5 +1,7 @@
 #[cfg(feature = "json")]
 mod json;
+#[cfg(feature = "json")]
+mod json_ld;
 #[cfg(feature = "pkl")]
 mod pkl;
 #[cfg(feature = "ron")]
@@ -11,6 +13,8 @@ mod yaml;
 
 #[cfg(feature = "json")]
 pub use json::JsonFormat;
+#[cfg(feature = "json")]
+pub use json_ld::JsonLdFormat;
 #[cfg(feature = "pkl")]
 pub use pkl::PklFormat;
 #[cfg(feature = "ron")]
