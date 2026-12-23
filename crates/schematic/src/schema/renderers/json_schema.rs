@@ -113,15 +113,14 @@ fn inject_markdown_descriptions(json: &mut Value) -> RenderResult<()> {
                 }
 
                 // Only add field if we actually detect markdown
-                if let Value::String(inner) = value {
-                    if inner.contains('`')
+                if let Value::String(inner) = value
+                    && (inner.contains('`')
                         || inner.contains('*')
                         || inner.contains('_')
                         || inner.contains('-')
-                        || (inner.contains('[') && inner.contains('('))
-                    {
-                        markdown = Some(mem::take(inner));
-                    }
+                        || (inner.contains('[') && inner.contains('(')))
+                {
+                    markdown = Some(mem::take(inner));
                 }
             }
 

@@ -385,10 +385,10 @@ impl TemplateContext {
     }
 
     pub fn resolve_schema(&self, initial: &Schema, schemas: &IndexMap<String, Schema>) -> Schema {
-        if let SchemaType::Reference { name, .. } = &initial.ty {
-            if let Some(schema) = schemas.get(name) {
-                return schema.to_owned();
-            }
+        if let SchemaType::Reference { name, .. } = &initial.ty
+            && let Some(schema) = schemas.get(name)
+        {
+            return schema.to_owned();
         }
 
         initial.to_owned()

@@ -15,12 +15,11 @@ pub fn partialize_schema(schema: &mut Schema, force_partial: bool) {
     use schematic_types::*;
 
     let mut update_name = |update: bool| {
-        if update {
-            if let Some(name) = &schema.name {
-                if !name.starts_with("Partial") {
-                    schema.name = Some(format!("Partial{name}"));
-                }
-            }
+        if update
+            && let Some(name) = &schema.name
+            && !name.starts_with("Partial")
+        {
+            schema.name = Some(format!("Partial{name}"));
         }
     };
 
