@@ -318,7 +318,25 @@ mod no_matching_format {
         assert_eq!(
             error.help().map(|help| help.to_string()).as_deref(),
             Some(
-                "Is there a format registered for the file extension? ConfigLoader::new registers one for each format feature that's enabled."
+                "Is there a format registered for the file extension? `ConfigLoader::new` registers one for each format feature that's enabled."
+            )
+        );
+    }
+
+    #[test]
+    fn asks_for_the_json_ld_format() {
+        let error = ConfigLoader::<BaseConfig>::new()
+            .code("{}", "code.jsonld")
+            .unwrap()
+            .load()
+            .err()
+            .unwrap();
+
+        assert!(matches!(error, ConfigError::NoMatchingFormat { .. }));
+        assert_eq!(
+            error.help().map(|help| help.to_string()).as_deref(),
+            Some(
+                "Add a `JsonLdFormat` with `ConfigLoader::add_format`. `ConfigLoader::new` doesn't register one, as it needs your vocabulary IRI."
             )
         );
     }
