@@ -39,6 +39,8 @@ const UNSUPPORTED_KEYWORDS: &[&str] = &[
 /// each key refers to. Values are read as plain JSON.
 pub struct JsonLdFormat {
     vocab: String,
+    /// Documents by the URL that a `@context` refers to them with.
+    contexts: HashMap<String, Value>,
 }
 
 impl JsonLdFormat {
@@ -48,7 +50,17 @@ impl JsonLdFormat {
     pub fn new(vocab: impl Into<String>) -> Self {
         Self {
             vocab: vocab.into(),
+            contexts: HashMap::new(),
         }
+    }
+
+    /// Register the document that a `@context` refers to with the URL, as
+    /// contexts are never fetched. The URL is matched by its exact text, and
+    /// the document must be an object with an `@context`, which is applied as
+    /// if it were inline. An invalid document is an error once it's used.
+    pub fn with_context(mut self, url: impl Into<String>, document: Value) -> Self {
+        self.contexts.insert(url.into(), document);
+        self
     }
 
     /// Rename the keys of every object within the value to the settings they
@@ -81,7 +93,12 @@ impl JsonLdFormat {
         let scoped = match object.shift_remove("@context") {
             Some(local) => {
                 let mut scoped = context.clone();
-                scoped.apply(&local, &join_key(path, "@context"))?;
+                scoped.apply(
+                    &local,
+                    &join_key(path, "@context"),
+                    &self.contexts,
+                    &mut vec![],
+                )?;
                 Some(scoped)
             }
             None => None,
@@ -270,19 +287,20 @@ impl ActiveContext {
         }
     }
 
-    /// Apply the value of a `@context`, which is at the path.
-    fn apply(&mut self, local: &Value, path: &str) -> Result<(), ResolveError> {
-        let fail = |message: String| {
-            Err(ResolveError {
-                path: path.to_owned(),
-                message,
-            })
-        };
-
+    /// Apply the value of a `@context`, which is at the path. `applying` holds
+    /// the URLs of the registered documents that the value is within, each
+    /// referred to by the one before it.
+    fn apply<'a>(
+        &mut self,
+        local: &'a Value,
+        path: &str,
+        documents: &'a HashMap<String, Value>,
+        applying: &mut Vec<&'a str>,
+    ) -> Result<(), ResolveError> {
         match local {
             Value::Array(items) => {
                 for (index, item) in items.iter().enumerate() {
-                    self.apply(item, &join_index(path, index))?;
+                    self.apply(item, &join_index(path, index), documents, applying)?;
                 }
 
                 Ok(())
@@ -293,11 +311,72 @@ impl ActiveContext {
                 Ok(())
             }
             Value::Object(object) => self.apply_object(object, path),
-            Value::String(url) => fail(format!(
-                "the context `{url}` can't be loaded, as only inline contexts are supported"
-            )),
-            _ => fail("a context must be an object, an array, or null".into()),
+            Value::String(url) => self.apply_registered(url, path, documents, applying),
+            _ => Err(ResolveError {
+                path: path.to_owned(),
+                message: "a context must be an object, an array, a URL, or null".into(),
+            }),
         }
+    }
+
+    /// Apply the `@context` of the document registered with the URL, which is
+    /// at the path.
+    fn apply_registered<'a>(
+        &mut self,
+        url: &'a str,
+        path: &str,
+        documents: &'a HashMap<String, Value>,
+        applying: &mut Vec<&'a str>,
+    ) -> Result<(), ResolveError> {
+        let fail = |message: String| {
+            Err(ResolveError {
+                path: path.to_owned(),
+                message,
+            })
+        };
+
+        if applying.contains(&url) {
+            return fail(format!("the context `{url}` refers to itself"));
+        }
+
+        let Some(document) = documents.get(url) else {
+            return fail(format!(
+                "the context `{url}` must be registered with `JsonLdFormat::with_context`, as it's never fetched"
+            ));
+        };
+
+        let Some(local) = document.get("@context") else {
+            return fail(format!(
+                "the document registered for the context `{url}` must be an object with an `@context`"
+            ));
+        };
+
+        let in_loaded_file = applying.is_empty();
+
+        applying.push(url);
+
+        self.apply(local, "@context", documents, applying)
+            .map_err(|error| {
+                // Only the first URL is in the file that the error shows. The
+                // rest are still in `applying`, which ends where it failed.
+                if in_loaded_file {
+                    ResolveError {
+                        path: path.to_owned(),
+                        message: format!(
+                            "in the context `{}`, at `{}`: {}",
+                            applying.join("` -> `"),
+                            error.path,
+                            error.message
+                        ),
+                    }
+                } else {
+                    error
+                }
+            })?;
+
+        applying.pop();
+
+        Ok(())
     }
 
     fn apply_object(

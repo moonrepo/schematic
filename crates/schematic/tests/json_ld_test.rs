@@ -48,8 +48,16 @@ struct NestedKeysConfig {
 }
 
 fn load_file<T: Config>(code: &str, file: &str) -> Result<T, ConfigError> {
+    load_file_with(JsonLdFormat::new(VOCAB), code, file)
+}
+
+fn load_file_with<T: Config>(
+    format: JsonLdFormat,
+    code: &str,
+    file: &str,
+) -> Result<T, ConfigError> {
     ConfigLoader::<T>::new()
-        .add_format(JsonLdFormat::new(VOCAB))
+        .add_format(format)
         .code(code, file)?
         .load()
         .map(|result| result.config)
@@ -62,7 +70,11 @@ fn load<T: Config>(document: Value) -> T {
 /// Return the path and message of the parse error, which has no span as it's
 /// from after the document was parsed.
 fn load_error<T: Config + Debug>(document: Value) -> (String, String) {
-    let error = load_file::<T>(&document.to_string(), "code.jsonld").unwrap_err();
+    load_error_with::<T>(JsonLdFormat::new(VOCAB), document)
+}
+
+fn load_error_with<T: Config + Debug>(format: JsonLdFormat, document: Value) -> (String, String) {
+    let error = load_file_with::<T>(format, &document.to_string(), "code.jsonld").unwrap_err();
 
     let ConfigError::Parser { error, .. } = error else {
         panic!("expected a parser error, got {error:?}");
@@ -771,19 +783,19 @@ mod contexts {
         assert_context_error(
             json!("https://schema.org"),
             "",
-            "the context `https://schema.org` can't be loaded, as only inline contexts are supported",
+            "the context `https://schema.org` must be registered with `JsonLdFormat::with_context`, as it's never fetched",
         );
         assert_context_error(
             json!([{}, "./context.jsonld"]),
             "[1]",
-            "the context `./context.jsonld` can't be loaded, as only inline contexts are supported",
+            "the context `./context.jsonld` must be registered with `JsonLdFormat::with_context`, as it's never fetched",
         );
 
         for context in [json!(1), json!(true)] {
             assert_context_error(
                 context,
                 "",
-                "a context must be an object, an array, or null",
+                "a context must be an object, an array, a URL, or null",
             );
         }
     }
@@ -869,6 +881,291 @@ mod contexts {
         assert_eq!(config.tags, ["a"]);
         assert_eq!(config.matrix, [[1]]);
         assert_eq!(config.name, "port");
+    }
+}
+
+mod registered_contexts {
+    use super::*;
+
+    const A: &str = "https://example.com/a.jsonld";
+    const B: &str = "https://example.com/b.jsonld";
+    const C: &str = "https://example.com/c.jsonld";
+
+    /// Create a format with a document for each URL, holding the context.
+    fn create_format<const N: usize>(contexts: [(&str, Value); N]) -> JsonLdFormat {
+        contexts
+            .into_iter()
+            .fold(JsonLdFormat::new(VOCAB), |format, (url, context)| {
+                format.with_context(url, json!({ "@context": context }))
+            })
+    }
+
+    fn load_with(format: JsonLdFormat, document: Value) -> AppConfig {
+        load_file_with(format, &document.to_string(), "code.jsonld").unwrap()
+    }
+
+    fn assert_error_with(format: JsonLdFormat, document: Value, path: &str, message: &str) {
+        let (actual_path, actual_message) = load_error_with::<AppConfig>(format, document);
+
+        assert_eq!(
+            (actual_path.as_str(), actual_message.as_str()),
+            (path, message)
+        );
+    }
+
+    #[test]
+    fn applies_at_the_root() {
+        let config = load_with(
+            create_format([(A, json!({ "listen": "port" }))]),
+            json!({ "@context": A, "listen": 80, "server": { "listen": 81 } }),
+        );
+
+        assert_eq!(config.port, 80);
+        assert_eq!(config.server.port, 81);
+    }
+
+    #[test]
+    fn applies_in_an_array() {
+        let context = json!({ "listen": "port", "title": "https://schema.org/name" });
+
+        // The last definition of a term wins, wherever it's from
+        let config = load_with(
+            create_format([(A, context.clone())]),
+            json!({ "@context": [A, { "title": "name" }], "listen": 80, "title": "app" }),
+        );
+
+        assert_eq!(config.port, 80);
+        assert_eq!(config.name, "app");
+
+        assert_error_with(
+            create_format([(A, context)]),
+            json!({ "@context": [{ "title": "name" }, A], "title": "app" }),
+            "https://schema.org/name",
+            "unknown field `https://schema.org/name`, expected one of `name`, `port`, `tags`, `matrix`, `env`, `options`, `data`, `server`, `servers`, `by_name`",
+        );
+    }
+
+    #[test]
+    fn applies_in_a_nested_object() {
+        let config = load_with(
+            create_format([(A, json!({ "listen": "port" }))]),
+            json!({ "server": { "@context": A, "listen": 81 }, "port": 80 }),
+        );
+
+        assert_eq!(config.port, 80);
+        assert_eq!(config.server.port, 81);
+
+        assert_error_with(
+            create_format([(A, json!({ "p": "port" }))]),
+            json!({ "servers": [{ "@context": A, "p": 1 }, { "p": 2 }] }),
+            "servers[1].p",
+            "unknown field `p`, expected one of `port`, `host`, `env`",
+        );
+    }
+
+    #[test]
+    fn matches_the_exact_url() {
+        let config = load_with(
+            create_format([("./a.jsonld", json!({ "listen": "port" }))]),
+            json!({ "@context": "./a.jsonld", "listen": 80 }),
+        );
+
+        assert_eq!(config.port, 80);
+
+        for url in ["a.jsonld", "./A.jsonld", "./a.jsonld#", ""] {
+            assert_error_with(
+                create_format([("./a.jsonld", json!({}))]),
+                json!({ "@context": url }),
+                "@context",
+                &format!(
+                    "the context `{url}` must be registered with `JsonLdFormat::with_context`, as it's never fetched"
+                ),
+            );
+        }
+    }
+
+    #[test]
+    fn uses_the_last_document_of_a_url() {
+        let config = load_with(
+            create_format([
+                (A, json!({ "listen": "name", "title": "name" })),
+                (A, json!({ "listen": "port" })),
+            ]),
+            json!({ "@context": A, "listen": 80 }),
+        );
+
+        assert_eq!(config.port, 80);
+
+        // Replaced, rather than merged
+        assert_error_with(
+            create_format([(A, json!({ "p": "port" })), (A, json!({ "@vocab": null }))]),
+            json!({ "@context": A, "p": 80 }),
+            "p",
+            "`p` is not defined by the context, which has no `@vocab`",
+        );
+    }
+
+    #[test]
+    fn resets_and_sets_the_vocabulary() {
+        assert_error_with(
+            create_format([(A, json!(null))]),
+            json!({ "@context": [{ "listen": "port" }, A], "listen": 80 }),
+            "listen",
+            "`listen` is not defined by the context, which has no `@vocab`",
+        );
+
+        let config = load_with(
+            create_format([(A, json!({ "@vocab": "cfg:" }))]),
+            json!({
+                "@context": [null, { "cfg": "https://example.com/config#" }, A],
+                "port": 80,
+            }),
+        );
+
+        assert_eq!(config.port, 80);
+    }
+
+    #[test]
+    fn refers_to_another() {
+        let config = load_with(
+            create_format([
+                (A, json!([B, { "listen": "cfg:port" }])),
+                (B, json!(C)),
+                (
+                    C,
+                    json!({ "cfg": "https://example.com/config#", "listen": "name" }),
+                ),
+            ]),
+            json!({ "@context": A, "listen": 80 }),
+        );
+
+        assert_eq!(config.port, 80);
+    }
+
+    #[test]
+    fn supports_repeating_a_url() {
+        let config = load_with(
+            create_format([(A, json!({ "listen": "port" }))]),
+            json!({
+                "@context": [A, { "listen": "name" }, A],
+                "listen": 80,
+                "server": { "@context": A, "listen": 81 },
+            }),
+        );
+
+        assert_eq!(config.port, 80);
+        assert_eq!(config.server.port, 81);
+
+        // Shared by two others
+        let config = load_with(
+            create_format([
+                (A, json!([C, { "listen": "cfg:port" }])),
+                (B, json!([C, { "title": "cfg:name" }])),
+                (C, json!({ "cfg": "https://example.com/config#" })),
+            ]),
+            json!({ "@context": [A, B], "listen": 80, "title": "app" }),
+        );
+
+        assert_eq!(config.port, 80);
+        assert_eq!(config.name, "app");
+    }
+
+    #[test]
+    fn errors_for_a_cycle() {
+        assert_error_with(
+            create_format([(A, json!(A))]),
+            json!({ "@context": A }),
+            "@context",
+            "in the context `https://example.com/a.jsonld`, at `@context`: the context `https://example.com/a.jsonld` refers to itself",
+        );
+        assert_error_with(
+            create_format([(A, json!([{}, B])), (B, json!(A))]),
+            json!({ "server": { "@context": A } }),
+            "server.@context",
+            "in the context `https://example.com/a.jsonld` -> `https://example.com/b.jsonld`, at `@context`: the context `https://example.com/a.jsonld` refers to itself",
+        );
+    }
+
+    #[test]
+    fn errors_for_an_invalid_document() {
+        let message = "the document registered for the context `https://example.com/a.jsonld` must be an object with an `@context`";
+
+        for document in [
+            json!(null),
+            json!("@context"),
+            json!([{ "@context": {} }]),
+            json!({}),
+            json!({ "listen": "port" }),
+        ] {
+            assert_error_with(
+                JsonLdFormat::new(VOCAB).with_context(A, document),
+                json!({ "@context": [{}, A] }),
+                "@context[1]",
+                message,
+            );
+        }
+
+        // It's only an error once it's used
+        let config = load_with(
+            JsonLdFormat::new(VOCAB).with_context(A, json!(null)),
+            json!({ "port": 80 }),
+        );
+
+        assert_eq!(config.port, 80);
+    }
+
+    #[test]
+    fn errors_within_a_document() {
+        let format = || create_format([(A, json!([{}, { "listen": { "@id": 1 } }]))]);
+        let message = "in the context `https://example.com/a.jsonld`, at `@context[1].listen.@id`: `@id` must be a string or null";
+
+        assert_error_with(format(), json!({ "@context": A }), "@context", message);
+        assert_error_with(
+            format(),
+            json!({ "@context": [{}, A] }),
+            "@context[1]",
+            message,
+        );
+        assert_error_with(
+            format(),
+            json!({ "server": { "@context": A } }),
+            "server.@context",
+            message,
+        );
+        assert_error_with(
+            create_format([(A, json!(1))]),
+            json!({ "@context": A }),
+            "@context",
+            "in the context `https://example.com/a.jsonld`, at `@context`: a context must be an object, an array, a URL, or null",
+        );
+    }
+
+    // The path is of the URL in the file, and the message has the rest
+    #[test]
+    fn errors_within_a_document_that_another_refers_to() {
+        // `C` was already applied, so it isn't where the failure is
+        assert_error_with(
+            create_format([
+                (A, json!([C, B])),
+                (B, json!({ "@protected": true })),
+                (C, json!({})),
+            ]),
+            json!({ "@context": [{}, A] }),
+            "@context[1]",
+            "in the context `https://example.com/a.jsonld` -> `https://example.com/b.jsonld`, at `@context.@protected`: `@protected` is not supported in a context",
+        );
+        assert_error_with(
+            create_format([(A, json!([{}, B]))]),
+            json!({ "@context": A }),
+            "@context",
+            "in the context `https://example.com/a.jsonld`, at `@context[1]`: the context `https://example.com/b.jsonld` must be registered with `JsonLdFormat::with_context`, as it's never fetched",
+        );
+        assert_error_with(
+            create_format([(A, json!(B))]).with_context(B, json!({})),
+            json!({ "@context": A }),
+            "@context",
+            "in the context `https://example.com/a.jsonld`, at `@context`: the document registered for the context `https://example.com/b.jsonld` must be an object with an `@context`",
+        );
     }
 }
 
