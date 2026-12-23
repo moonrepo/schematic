@@ -106,10 +106,10 @@ pub trait SchemaRenderer<O = String> {
     /// If a variant has an explicit name, and that name is a reference, return
     /// the name instead of rendering the type.
     fn render_schema(&mut self, schema: &Schema) -> RenderResult<O> {
-        if let Some(name) = &schema.name {
-            if self.is_reference(name) {
-                return self.render_reference(name, schema);
-            }
+        if let Some(name) = &schema.name
+            && self.is_reference(name)
+        {
+            return self.render_reference(name, schema);
         }
 
         self.render_schema_without_reference(schema)

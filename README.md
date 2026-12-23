@@ -12,7 +12,7 @@ Both of these features can be used independently or together.
 cargo add schematic
 ```
 
-Get started: https://moonrepo.github.io/schematic
+Get started: https://titon.dev/schematic
 
 ## Configuration
 
