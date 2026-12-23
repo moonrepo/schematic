@@ -18,8 +18,8 @@ rest follows.
 
 ## Workspace map
 
-| Crate              | Package            | Role                                                                                                           |
-| ------------------ | ------------------ | -------------------------------------------------------------------------------------------------------------- |
+| Crate              | Package            | Role                                                                                                            |
+| ------------------ | ------------------ | --------------------------------------------------------------------------------------------------------------- |
 | `crates/schematic` | `schematic`        | The user-facing runtime: `Config`/`PartialConfig` traits, loader, merge/validate/env helpers, schema renderers. |
 | `crates/types`     | `schematic_types`  | `Schema`, `SchemaBuilder`, `SchemaType`, the `Schematic` trait. No macro code.                                  |
 | `crates/core`      | `schematic_core`   | **Where the derive lives.** Container/field/variant analysis and all codegen.                                   |
@@ -58,35 +58,37 @@ the ordinary unit-enum path: `get_tag_format` reports `Unit` for a config enum (
 `fallback` variant means it isn't `is_unit_only`), so `impl_schema_type` emits a literal per unit
 variant and infers the fallback's inner type as a string, as the old derive did.
 
-A `ConfigEnum` may also hold `#[serde(untagged)]` single-field tuple variants, which is how it models
-a literal union like `"auto" | "off" | number`. `FromStr` tries the named values, then each untagged
-variant through the inner type's own `FromStr`, then the fallback. Untagged variants parse the input
-as written, not after `before_parse`, which would uppercase `true` into something `bool` rejects. Its schema goes through the same `Unit` path as a fallback, so the
-non-literal variant sits inside an `EnumType`. Deserializing is still the user's own serde derive,
-so a mismatch gets serde's "did not match any variant" message, not the itemized one below.
+A `ConfigEnum` may also hold `#[serde(untagged)]` single-field tuple variants, which is how it
+models a literal union like `"auto" | "off" | number`. `FromStr` tries the named values, then each
+untagged variant through the inner type's own `FromStr`, then the fallback. Untagged variants parse
+the input as written, not after `before_parse`, which would uppercase `true` into something `bool`
+rejects. Its schema goes through the same `Unit` path as a fallback, so the non-literal variant sits
+inside an `EnumType`. Deserializing is still the user's own serde derive, so a mismatch gets serde's
+"did not match any variant" message, not the itemized one below.
 
 **Casing has no default.** The old derive applied `camelCase` to struct fields and `kebab-case` to
 enum variants. Core applies nothing — a name is used exactly as written, so Rust's `snake_case` is
 what ships unless `rename_all` says otherwise. This was the single largest source of churn when the
 rewrite landed, and it is why so many fixtures and snapshots in `crates/schematic/tests` are
-snake_case. When `rename_all`
-is set, `Field::get_name` and `Variant::get_name` apply it via `format_case`, so schemas,
-`settings()`, and validation paths agree with what serde accepts. `format_case` is a port of serde's
-own `RenameRule`, not `convert_case`: serde splits a variant before every uppercase letter, so
-`MacOS` is `mac-o-s` in kebab case, and anything else disagrees with what serde deserializes.
-`before_parse` still normalizes input with `convert_case`, which keeps an acronym whole, so a
-`ConfigEnum` with it also matches the identifier normalized that way (`format_loose_case`). Env keys
-deliberately skip the casing and stay derived from the Rust name (or an explicit `rename`). Raw
-identifiers are unrawed everywhere a name is derived, so `r#type` is `type`.
+snake_case. When `rename_all` is set, `Field::get_name` and `Variant::get_name` apply it via
+`format_case`, so schemas, `settings()`, and validation paths agree with what serde accepts.
+`format_case` is a port of serde's own `RenameRule`, not `convert_case`: serde splits a variant
+before every uppercase letter, so `MacOS` is `mac-o-s` in kebab case, and anything else disagrees
+with what serde deserializes. `before_parse` still normalizes input with `convert_case`, which keeps
+an acronym whole, so a `ConfigEnum` with it also matches the identifier normalized that way
+(`format_loose_case`). Env keys deliberately skip the casing and stay derived from the Rust name (or
+an explicit `rename`). Raw identifiers are unrawed everywhere a name is derived, so `r#type` is
+`type`.
 
 **All three derives support generics**, where the old derive supported them only on `Schematic`.
-`Container` carries `input.generics`, and every emitted item threads them
-through: the partial declaration, its `Default`/`Deserialize`, `PartialConfig`, `Config`, and both
-`Schematic` impls. Three things fall out of that:
+`Container` carries `input.generics`, and every emitted item threads them through: the partial
+declaration, its `Default`/`Deserialize`, `PartialConfig`, `Config`, and both `Schematic` impls.
+Three things fall out of that:
 
-- No bounds are added for you. `PartialConfig` requires `Clone + Default + DeserializeOwned +
-  Schematic + Serialize`, so a generic `Config` needs those on its own type parameters, and a
-  generic `Schematic` needs `T: Schematic`. An under-bounded type fails to compile at the impl.
+- No bounds are added for you. `PartialConfig` requires
+  `Clone + Default + DeserializeOwned + Schematic + Serialize`, so a generic `Config` needs those on
+  its own type parameters, and a generic `Schematic` needs `T: Schematic`. An under-bounded type
+  fails to compile at the impl.
 - The partial gets an explicit `#[serde(bound(deserialize = "T: DeserializeOwned"))]`. Without it
   serde infers `T: Deserialize<'de>`, which is ambiguous against the `DeserializeOwned` the where
   clause carries. `#[config(partial(serde(bound(...))))]` suppresses the generated one.
@@ -99,7 +101,7 @@ A generic `ConfigEnum` only makes sense with a `fallback`, since unit variants c
 be a `&str`.
 
 The old hand-written derive is gone from the worktree but still reachable through git history, at
-`git show <pre-migration-rev>:crates/macros/...`. It is a useful reference for *intended* behavior
+`git show <pre-migration-rev>:crates/macros/...`. It is a useful reference for _intended_ behavior
 and the shapes users depend on, but it is **not** a correctness oracle — the rewrite fixed a long
 list of real bugs in it, several of which only surfaced when `schematic`'s own suite was pointed at
 `core`.
@@ -126,15 +128,16 @@ impl Schematic for Example { /* schema_name, build_schema */ }
 impl Schematic for PartialExample { /* delegates + partialize_schema */ }
 ```
 
-Runtime flow: each source is parsed into a partial layer, and the sources are merged in order,
-from the first (`None` without any). `internal::layers::apply_layers` then reads `env_values` against that
-merge and merges it over, and reads `default_values` against the result and merges *that* under,
-then `finalize` runs per-setting transforms and nested finalization. Finally `validate` runs before
-`from_partial` produces the full type. Precedence, lowest to highest: defaults → sources → env. A
-partial added with `ConfigLoader::partial` (`Source::Memory`) is a source like a file, so it sits
-below env too. `ConfigLoadResult.layers` reports the defaults as a `Source::Defaults` layer and the
-env as a `Source::EnvVars` layer, each only when it sets something, so each default handler and env
-read runs once per load. An optional file that doesn't exist provides nothing, so it isn't a layer.
+Runtime flow: each source is parsed into a partial layer, and the sources are merged in order, from
+the first (`None` without any). `internal::layers::apply_layers` then reads `env_values` against
+that merge and merges it over, and reads `default_values` against the result and merges _that_
+under, then `finalize` runs per-setting transforms and nested finalization. Finally `validate` runs
+before `from_partial` produces the full type. Precedence, lowest to highest: defaults → sources →
+env. A partial added with `ConfigLoader::partial` (`Source::Memory`) is a source like a file, so it
+sits below env too. `ConfigLoadResult.layers` reports the defaults as a `Source::Defaults` layer and
+the env as a `Source::EnvVars` layer, each only when it sets something, so each default handler and
+env read runs once per load. An optional file that doesn't exist provides nothing, so it isn't a
+layer.
 
 **The layers are read against `self`.** `default_values(&self, ctx)` and `env_values(&self)` take
 the partial they go under or over, which is what lets the layers depend on what the sources picked:
@@ -142,16 +145,16 @@ the partial they go under or over, which is what lets the layers depend on what 
 - Env is read **before** defaults, as a tag's variable can pick the variant whose defaults apply.
 - Defaults go under everything else merged together — `D ⊕ (S1 ⊕ … ⊕ E)`, not `((D ⊕ S1) ⊕ …) ⊕ E`.
   An enum's merge replaces another variant, so a left fold drops the defaults of a variant that a
-  later source or the tag picks, as an earlier source picking another replaces them. Every merge
-  but an enum's is associative, so for a struct the two are the same.
-- A missing partial is **viewed** as its `Default`, but never merged, as merging an enum's
-  `Default` (its default variant, holding type defaults) over its defaults would replace the
-  `default = value` they hold. That's why the sources are folded from the first.
+  later source or the tag picks, as an earlier source picking another replaces them. Every merge but
+  an enum's is associative, so for a struct the two are the same.
+- A missing partial is **viewed** as its `Default`, but never merged, as merging an enum's `Default`
+  (its default variant, holding type defaults) over its defaults would replace the `default = value`
+  they hold. That's why the sources are folded from the first.
 
-**Defaults and env are applied once, as the outermost config's layers.** A config's
-`default_values` and `env_values` contain those of its nested configs, so `finalize` runs
-transforms and finalizes each nested config *without* applying its own defaults or env. Per kind of
-nested setting, through `self`:
+**Defaults and env are applied once, as the outermost config's layers.** A config's `default_values`
+and `env_values` contain those of its nested configs, so `finalize` runs transforms and finalizes
+each nested config _without_ applying its own defaults or env. Per kind of nested setting, through
+`self`:
 
 - **Bare** (`child: Child`): `internal::layers::nested_default_values(self.child.as_ref(), ctx)` and
   `nested_env_values(..)`, which view a missing config as its `Default`, as the full type always
@@ -160,27 +163,27 @@ nested setting, through `self`:
   a missing one `None`. Env is read as for a bare one, so a variable can provide it. A recursive one
   (`Option<Box<Self>>`) reads no env, or a missing one would recurse forever.
 - **Enums** return the layers of the variant `self` holds: a named variant's fields' defaults and
-  env, a tuple variant's nested values', and the default variant's `default = value`. A variant
-  with nothing to default has no arm (`None`), except the default variant, which is held as it is.
-  The tag's variable (`impl_partial_env_values_tag`, through `EnvManager::pick_variant`) picks a
-  variant unless `self` already holds it (`std::mem::discriminant`), so a source's values within
-  it stand, and the fields are then read from whichever variant that leaves.
+  env, a tuple variant's nested values', and the default variant's `default = value`. A variant with
+  nothing to default has no arm (`None`), except the default variant, which is held as it is. The
+  tag's variable (`impl_partial_env_values_tag`, through `EnvManager::pick_variant`) picks a variant
+  unless `self` already holds it (`std::mem::discriminant`), so a source's values within it stand,
+  and the fields are then read from whichever variant that leaves.
 - **Collection items** are the one boundary: no layer holds their defaults or env, as a collection
-  replaces on merge, so each item goes through the hidden `internal::layers::finalize_with_layers`, which
-  runs `apply_layers` on the item, as the loader does on a config, then finalizes. They aren't
+  replaces on merge, so each item goes through the hidden `internal::layers::finalize_with_layers`,
+  which runs `apply_layers` on the item, as the loader does on a config, then finalizes. They aren't
   reported in `layers`.
 - **A tuple variant holding several values**, or a recursive or collected config, reads its nested
   values' env in `finalize`, through the hidden `internal::layers::finalize_with_env`
-  (`Variant::has_layered_env`). An env layer would have to restate every value it didn't read,
-  which would replace a source's plain value or a nested enum's variant, as neither has an empty
-  form to merge. Its defaults are still in the layer, as they go *under* the source.
+  (`Variant::has_layered_env`). An env layer would have to restate every value it didn't read, which
+  would replace a source's plain value or a nested enum's variant, as neither has an empty form to
+  merge. Its defaults are still in the layer, as they go _under_ the source.
 - `partial.finalize(ctx)` on its own applies no defaults or env, save the case above.
 
-A struct or variant whose every default may be `None` (nested configs, handlers) returns `None`
-when they all are (`impl_partial_defaults_if_any`), so `layers` never reports defaults that set
-nothing. `Config::default_partial` is the provided method only —
-`Partial::default().default_values(&ctx)` — as `&self` already recurses into bare nested configs,
-the default variant's values, and named variant fields.
+A struct or variant whose every default may be `None` (nested configs, handlers) returns `None` when
+they all are (`impl_partial_defaults_if_any`), so `layers` never reports defaults that set nothing.
+`Config::default_partial` is the provided method only — `Partial::default().default_values(&ctx)` —
+as `&self` already recurses into bare nested configs, the default variant's values, and named
+variant fields.
 
 Key invariants:
 
@@ -201,8 +204,8 @@ Entry point is `Container::new(DeriveInput)` in `crates/core/src/container.rs`, 
 `darling::Result`. An attribute that fails to parse, on the container, a field, a variant, or a
 variant's value, is collected rather than unwrapped, and the macro shell reports them all with
 `write_errors()`, each spanned to the attribute. `Container::from` is the same, panicking with the
-errors' message, which is what the snapshot tests call. A misused attribute that parses still
-panics (see "Decided semantics").
+errors' message, which is what the snapshot tests call. A misused attribute that parses still panics
+(see "Decided semantics").
 
 ```
 Container  (the struct/enum)          container.rs
@@ -216,12 +219,12 @@ Variant  (an enum variant)            variant.rs  → VariantValue → Value  (t
 Value    (type analysis + walkers)    value.rs
 ```
 
-An enum is one kind, because its variants may be of any kind at once. What depends on them is
-asked of the variants, never stored beside them: `ContainerInner::is_unit_only` (an enum serde
-writes as strings, so tagged `Unit`, with a string-enum schema) and `has_named_variants` (an enum
-with settings, so it denies unknown fields and accepts `allow_unknown_fields`). Everything else is
-per variant, so a unit variant adds no arm to `finalize` or `validate` and is reported by its name
-in `settings()`, whichever enum holds it.
+An enum is one kind, because its variants may be of any kind at once. What depends on them is asked
+of the variants, never stored beside them: `ContainerInner::is_unit_only` (an enum serde writes as
+strings, so tagged `Unit`, with a string-enum schema) and `has_named_variants` (an enum with
+settings, so it denies unknown fields and accepts `allow_unknown_fields`). Everything else is per
+variant, so a unit variant adds no arm to `finalize` or `validate` and is reported by its name in
+`settings()`, whichever enum holds it.
 
 `ToTokens for Container` emits the whole derive, in this order:
 
@@ -241,31 +244,31 @@ Each piece is separately callable, which is what the snapshot tests do.
 - `impl_partial_*` → code for the partial type / `PartialConfig`.
 - `impl_full_*` → code for the full type / `Config`.
 - `get_*` → derive-time values (names, keys, attributes), not codegen.
-- Most codegen methods return `ImplResult { value, no_value }`. `no_value` means "emit nothing"
-  (the caller skips the row/statement).
+- Most codegen methods return `ImplResult { value, no_value }`. `no_value` means "emit nothing" (the
+  caller skips the row/statement).
 - Generated code calls the runtime's hidden helpers by their full path, like
   `schematic::internal::merge::MergeManager::new`, never through a glob import, as one in a
-  generated body would shadow the names a user's `default`, `merge`, or `validate` expression
-  refers to. `crates/schematic/src/internal` is split by domain (`layers`, `env`, `merge`,
-  `validate`, `defaults`, `transform`, `untagged`, `settings`, `config_enum`, `schema`), and its `mod.rs` only
+  generated body would shadow the names a user's `default`, `merge`, or `validate` expression refers
+  to. `crates/schematic/src/internal` is split by domain (`layers`, `env`, `merge`, `validate`,
+  `defaults`, `transform`, `untagged`, `settings`, `config_enum`, `schema`), and its `mod.rs` only
   declares them, so a new helper goes in the module of its domain rather than being re-exported.
-  `internal` exists under `config` or `schema`, as a `Schematic`-only derive's `build_schema`
-  calls `internal::schema`, so every other module is gated on `config` itself.
-  The one import is for a string default, whose `DefaultString` traits must be in scope for
-  autoref to pick one, so they're imported `as _` within the value's own block.
-- What doesn't depend on the derive belongs in a helper, with generated code supplying only what
-  the derive knows: keys, names, types, and the arms that build a variant. The managers each end
-  with `finish`, `EnvManager::pick_variant` builds the tag's error from the names it's handed,
-  and an untagged `Deserialize` is a run of `UntaggedManager` attempts (`variant`, `unit`,
-  `literal`) ending in `into_error`, so the generated code never formats a message or holds the
-  errors itself. Likewise `ValidateManager::missing_nested` (and its `_with`/`flattened` forms)
-  checks `finalizing` for a missing bare nested config, `internal::schema` builds the partial's
-  schema (`build_partial_schema`), and `config_enum::parse_fallback` converts a `ConfigEnum`'s
-  fallback. A default or transform that fails is converted with the setting's path, which the
-  generated code passes (`defaults::handle_default_result`, `parse_default`,
-  `transform::handle_transform_result`), from `Field::get_error_path`: the serde name, or
-  `Variant.field` for a named variant's field, as validation reports it. Only the setting's own
-  name, not its parent's, as a nested config's are generated without them.
+  `internal` exists under `config` or `schema`, as a `Schematic`-only derive's `build_schema` calls
+  `internal::schema`, so every other module is gated on `config` itself. The one import is for a
+  string default, whose `DefaultString` traits must be in scope for autoref to pick one, so they're
+  imported `as _` within the value's own block.
+- What doesn't depend on the derive belongs in a helper, with generated code supplying only what the
+  derive knows: keys, names, types, and the arms that build a variant. The managers each end with
+  `finish`, `EnvManager::pick_variant` builds the tag's error from the names it's handed, and an
+  untagged `Deserialize` is a run of `UntaggedManager` attempts (`variant`, `unit`, `literal`)
+  ending in `into_error`, so the generated code never formats a message or holds the errors itself.
+  Likewise `ValidateManager::missing_nested` (and its `_with`/`flattened` forms) checks `finalizing`
+  for a missing bare nested config, `internal::schema` builds the partial's schema
+  (`build_partial_schema`), and `config_enum::parse_fallback` converts a `ConfigEnum`'s fallback. A
+  default or transform that fails is converted with the setting's path, which the generated code
+  passes (`defaults::handle_default_result`, `parse_default`, `transform::handle_transform_result`),
+  from `Field::get_error_path`: the serde name, or `Variant.field` for a named variant's field, as
+  validation reports it. Only the setting's own name, not its parent's, as a nested config's are
+  generated without them.
 
 ### `Value` and the layer system
 
@@ -320,22 +323,24 @@ than in each walker. Merging and validating don't rebuild anything, so they walk
 
 A named variant (`File { path: String }`) holds `Variant::settings: Vec<Field>`, while a tuple
 variant holds `Variant::values`. Each field is a full `Field`, so a named variant reuses the struct
-codegen instead of growing its own: the field carries a `VariantScope` with the variant's casing
-and the bindings it's destructured into (`pa` for this partial, `na` for the next). `Field`'s
-codegen reaches a setting through `get_access`/`get_next_access`/`get_ref_access`, which are
+codegen instead of growing its own: the field carries a `VariantScope` with the variant's casing and
+the bindings it's destructured into (`pa` for this partial, `na` for the next). `Field`'s codegen
+reaches a setting through `get_access`/`get_next_access`/`get_ref_access`, which are
 `self.key`-style for a struct and the binding for a variant, so a struct's output is unchanged.
 Bindings are positional (`get_binding_idents`), so a field named `context` or `validate` never
 shadows a generated local.
 
 - **Merge**: same variant → each field merged as a struct's (`MergeManager` chain), other → replace.
-- **Validate**: the arm calls the hidden `ValidateManager::named_variant(name, |validate| ..)`, which
-  joins the variant onto the path, so the struct's field statements report `Name.field` unchanged.
+- **Validate**: the arm calls the hidden `ValidateManager::named_variant(name, |validate| ..)`,
+  which joins the variant onto the path, so the struct's field statements report `Name.field`
+  unchanged.
 - **Untagged / literal union**: an attempt deserializes a local `struct Variant` that stands in for
   the variant, with the container's generics (plus a `PhantomData` marker when generic), the
-  partial's deny and bound, and only the fields' serde attributes (`get_partial_deserialize_attributes`),
-  as a derive's own `partial(...)` attribute wouldn't exist there.
-- **Schema**: a struct of the fields, marked partial like a nested value for a `Config`, so the partial
-  schema makes its fields optional; never marked for a `Schematic`-only derive.
+  partial's deny and bound, and only the fields' serde attributes
+  (`get_partial_deserialize_attributes`), as a derive's own `partial(...)` attribute wouldn't exist
+  there.
+- **Schema**: a struct of the fields, marked partial like a nested value for a `Config`, so the
+  partial schema makes its fields optional; never marked for a `Schematic`-only derive.
 - **Defaults and env**: `default_values` and `env_values` each have an arm per variant, reading the
   fields with the struct codegen through the arm's bindings, so a nested field is viewed through
   `pa` (see the runtime flow above). Only the fields whose layers read their value are bound
@@ -357,9 +362,9 @@ isolation and snapshots the pretty-printed tokens. Type errors, missing trait bo
 cross-method inconsistencies are invisible to them. Several real bugs in this codebase sat in green
 snapshots for exactly this reason.
 
-`crates/macros/tests/` is the antidote: it derives against the real runtime and asserts on
-behavior, so it catches what snapshots can't. `crates/schematic/tests/` now does too, since it
-compiles against `core`. Run both for any `core` change that alters codegen.
+`crates/macros/tests/` is the antidote: it derives against the real runtime and asserts on behavior,
+so it catches what snapshots can't. `crates/schematic/tests/` now does too, since it compiles
+against `core`. Run both for any `core` change that alters codegen.
 
 ```bash
 cargo test -p schematic_macros
@@ -417,12 +422,12 @@ cargo build -p schematic --no-default-features                    # nothing on
 cargo build -p schematic --no-default-features --features config  # one feature at a time
 ```
 
-The same unification is why `cargo test --workspace` can pass while a real feature combination
-fails to compile — see the note about `schematic_types` below.
+The same unification is why `cargo test --workspace` can pass while a real feature combination fails
+to compile — see the note about `schematic_types` below.
 
-Also run `cargo test -p schematic_types` on its own. `cargo test --workspace` unifies features across
-crates, so a crate whose own feature list is incomplete still compiles there — that hid a broken
-`serde` feature in `types` until it was audited.
+Also run `cargo test -p schematic_types` on its own. `cargo test --workspace` unifies features
+across crates, so a crate whose own feature list is incomplete still compiles there — that hid a
+broken `serde` feature in `types` until it was audited.
 
 Also verify with **no features** (`cargo build -p schematic_core`) — much of the codegen is behind
 `env`/`extends`/`schema`/`validate` cfgs, and dev-deps enable them all, so feature-gated mistakes
@@ -435,25 +440,25 @@ These were deliberated and settled. If something looks wrong, it probably isn't.
 - **Env keys.** Explicit `#[setting(env = "KEY")]` is absolute — a prefix never applies to it. Only
   keys _derived_ from a setting name get the prefix, and only when the container declares
   `env_prefix`. Deriving keys for every container would force `FromStr` on every setting, which
-  breaks `Duration`, tuples, etc. A parent's `#[setting(nested, env_prefix)]` therefore only
-  applies to a child that declares one, and it *adds* a prefix rather than replacing the child's.
+  breaks `Duration`, tuples, etc. A parent's `#[setting(nested, env_prefix)]` therefore only applies
+  to a child that declares one, and it _adds_ a prefix rather than replacing the child's.
   `EnvManager` reads the child's own prefix first and the parent's second, and that order is what
-  makes the child's own prefix win: a nested config doesn't re-read the environment in
-  `finalize`, so the parent's env layer, read through `EnvManager`, is the only read. (The
-  old replace-the-prefix design let the parent win.) Making the parent win would need the order
-  flipped, which the maintainer rejected. `settings()`
-  and `SchemaField.env_var` report the derived key with the container's *own* prefix
-  (`Field::get_env_var_name`), because the parent's is only known at runtime and the own key always
-  works. A setting that never reads the environment, like a collection without `parse_env`, reports
-  nothing. A parent's prefix reaches an enum with an `env_prefix` of its own, its named variants'
-  fields and its tag alike, as an enum's env is a layer like a struct's, so it sets
-  `HAS_ENV_PREFIX`. It never reaches a collection, whose items aren't in the layer. An `Option<Enum>`
-  that no source provided reads its default variant's env, and a variable makes it `Some`, as for an
-  `Option<Struct>`. A tagged enum's `env_prefix` also derives a key from its tag
-  (`Container::get_env_tag_key`, `tag = "type"` → `TYPE`), which picks a variant by its serde name
-  or an alias, exactly, and is reported as the tag's `SchemaField.env_var`. By decision an
-  externally tagged enum gets no such key (there's no tag, and no attribute to name one), and each
-  item of a collection reads it, so it retypes every item, consistent with items reading env.
+  makes the child's own prefix win: a nested config doesn't re-read the environment in `finalize`,
+  so the parent's env layer, read through `EnvManager`, is the only read. (The old
+  replace-the-prefix design let the parent win.) Making the parent win would need the order flipped,
+  which the maintainer rejected. `settings()` and `SchemaField.env_var` report the derived key with
+  the container's _own_ prefix (`Field::get_env_var_name`), because the parent's is only known at
+  runtime and the own key always works. A setting that never reads the environment, like a
+  collection without `parse_env`, reports nothing. A parent's prefix reaches an enum with an
+  `env_prefix` of its own, its named variants' fields and its tag alike, as an enum's env is a layer
+  like a struct's, so it sets `HAS_ENV_PREFIX`. It never reaches a collection, whose items aren't in
+  the layer. An `Option<Enum>` that no source provided reads its default variant's env, and a
+  variable makes it `Some`, as for an `Option<Struct>`. A tagged enum's `env_prefix` also derives a
+  key from its tag (`Container::get_env_tag_key`, `tag = "type"` → `TYPE`), which picks a variant by
+  its serde name or an alias, exactly, and is reported as the tag's `SchemaField.env_var`. By
+  decision an externally tagged enum gets no such key (there's no tag, and no attribute to name
+  one), and each item of a collection reads it, so it retypes every item, consistent with items
+  reading env.
 - **Nested collections replace by default** on merge; bare nested configs merge recursively. Supply
   `merge` to change it — `merge::merge_partials` merges a map of nested configs by key.
 - **Nested tuple variants support multiple values**, each position handled per its own shape (merge,
@@ -471,27 +476,27 @@ These were deliberated and settled. If something looks wrong, it probably isn't.
   what `default_values` puts in it when the partial holds that variant
   (`Variant::impl_partial_default_values`), which is what the full type's `Default` goes through. A
   default variant holding a bare nested config holds that config's defaults there, read through it.
-  The partial's own `Default` holds the type default, like the empty
-  partial of a struct, since it has no context for a handler and can't return a string conversion's
-  error. A unit variant's `default = bool` still only marks it, as it always has.
+  The partial's own `Default` holds the type default, like the empty partial of a struct, since it
+  has no context for a handler and can't return a string conversion's error. A unit variant's
+  `default = bool` still only marks it, as it always has.
 - **`Config::default_partial` panics** on default-value errors. `Default::default()` can't return a
   `Result`, and silently returning wrong values is worse.
 - **Validation error paths use serde names** (renames honored) for fields and variants; variants use
   `PathSegment::Variant` + index, rendering `Many[0].inner`.
 - **A `#[setting(default)]` path is told apart by its casing.** `LevelFilter::Debug` names a value,
-  `find_unused_port` names a handler function, and both arrive as a bare `Expr::Path` that nothing at
-  derive time can resolve. `path_names_a_value` goes by the last segment's first character, which
+  `find_unused_port` names a handler function, and both arrive as a bare `Expr::Path` that nothing
+  at derive time can resolve. `path_names_a_value` goes by the last segment's first character, which
   works because a name breaking Rust's conventions would already be earning a lint. Non-literal
   defaults still never reach the schema — `impl_schema_type` only reads `Expr::Lit`.
 - **Partial fields are always `pub`**, never the setting's own visibility. The partial is what a
   caller receives from the loader, so a `pub(crate)` setting would otherwise leave them a field they
-  cannot read or set through `..Default::default()`. The partial *type* still inherits the
+  cannot read or set through `..Default::default()`. The partial _type_ still inherits the
   container's visibility, which is what actually caps how far those fields reach.
 - **A named variant's fields are settings**, optional in the partial and merged field by field,
   rather than values written in full like a tuple variant's. Its fields' defaults apply whenever the
   variant is picked, as the enum's `default_values` is read against the variant the partial holds
-  (see the runtime flow). Names take the variant's `rename_all`, else the enum's `rename_all_fields`, never the
-  enum's `rename_all`, which names the variants.
+  (see the runtime flow). Names take the variant's `rename_all`, else the enum's
+  `rename_all_fields`, never the enum's `rename_all`, which names the variants.
 - **An enum with a named variant denies unknown fields**, as a struct does, through serde's
   enum-wide `deny_unknown_fields`, so it also applies to the keys around an internally or adjacently
   tagged variant. `#[config(allow_unknown_fields)]` is accepted on such an enum, and a flattened map
@@ -507,41 +512,42 @@ These were deliberated and settled. If something looks wrong, it probably isn't.
   deserialized: a config's partial (`#[config(allow_unknown_fields)]`), or the serde attributes of a
   type that only derives `Schematic`.
 - **Serde can't deny unknown fields through a flattened field it reads as a map**, as
-  `FlatMapAccess` borrows the parent's keys where a plain struct's `FlatStructAccess` takes them. So a
-  partial with a flattened map doesn't deny unknown fields (none is unknown), and a parent flattening
-  a config whose partial `FLATTENS` fails to compile unless both `ALLOWS_UNKNOWN_FIELDS`
+  `FlatMapAccess` borrows the parent's keys where a plain struct's `FlatStructAccess` takes them. So
+  a partial with a flattened map doesn't deny unknown fields (none is unknown), and a parent
+  flattening a config whose partial `FLATTENS` fails to compile unless both `ALLOWS_UNKNOWN_FIELDS`
   (`impl_partial_checks`). Making that case load strictly was rejected as too much machinery.
 - **Derive-time panics for wrong attribute usage are intentional.** The maintainer wants loud
-  failure over silent no-ops. `#[setting(nested)]` on a primitive panics. A panic only points at
-  the derive, so one about a setting or variant goes through its `fail` (`Field::fail`,
-  `Value::fail`, `Variant::fail`), which prefixes the description `Value::owner` holds, like
-  ``Setting `port`: `` or ``Variant `A`: `` (Rust names, a tuple struct's by position). A new panic
-  about a setting uses them rather than `panic!`. Turning them into spanned errors through the
-  darling accumulator was considered and set aside, as checks made while generating code can't
-  return one, so some would stay panics anyway. Only attributes that fail to parse are errors.
+  failure over silent no-ops. `#[setting(nested)]` on a primitive panics. A panic only points at the
+  derive, so one about a setting or variant goes through its `fail` (`Field::fail`, `Value::fail`,
+  `Variant::fail`), which prefixes the description `Value::owner` holds, like ``Setting `port`: ``
+  or ``Variant `A`: `` (Rust names, a tuple struct's by position). A new panic about a setting uses
+  them rather than `panic!`. Turning them into spanned errors through the darling accumulator was
+  considered and set aside, as checks made while generating code can't return one, so some would
+  stay panics anyway. Only attributes that fail to parse are errors.
 - **Error locations are strings, by decision.** A source's own parse or validation error names it:
   its path relative to `set_root`, a code source's file name, or a memory source's name. The final
   validation, of the merged result, names every source and `environment variables` when they set
   something, joined with `, ` (`ConfigLoader::get_merged_location`), as any of them may have set
-  what failed, and the config's name with neither. Default values are never listed. Exact blame,
-  the one layer that set the failing path, isn't built. `ConfigError` keeps `location: String`,
-  as moon builds `ConfigError::Validator` itself, and a `Source` can't hold a list. Without
-  `schema`, the config's name is `short_type_name::<T>()`, never `<unknown>`.
+  what failed, and the config's name with neither. Default values are never listed. Exact blame, the
+  one layer that set the failing path, isn't built. `ConfigError` keeps `location: String`, as moon
+  builds `ConfigError::Validator` itself, and a `Source` can't hold a list. Without `schema`, the
+  config's name is `short_type_name::<T>()`, never `<unknown>`.
 - **A `#[setting(default)]` is any expression.** Only a string (converted into the type) and a bare
   path (a value or a handler, by its casing) are special. Anything else is written as is, and the
   compiler checks its type, so there's no list of accepted expression kinds to keep up.
 - **Partials keep their `Partial` names in error messages**, like `expected struct PartialChild`.
-  serde_derive writes that from the Rust type's name, so `rename` doesn't change it, and
-  `expecting` would also replace each enum variant's message and a struct's "with N elements". The
-  maintainer chose to leave it.
+  serde_derive writes that from the Rust type's name, so `rename` doesn't change it, and `expecting`
+  would also replace each enum variant's message and a struct's "with N elements". The maintainer
+  chose to leave it.
 
 - **Validators are called through a generated closure**, never passed by value, so that the value
   deref coerces on its way in — a `String` setting reaches a `&str` validator and a `Vec<T>` a
   `&[T]` one. `ValidateManager::check` therefore takes `impl FnOnce(V, &D, &Ctx, bool)` and takes
-  the value by move, because a variant of several values passes a *tuple of references*, not a
+  the value by move, because a variant of several values passes a _tuple of references_, not a
   reference to a tuple. It returns `Result<(), E: IntoValidateErrors>`, so a validator may report
   several errors while `ValidateResult` stays a single one. `#[config(validate)]` goes through
-  `check_config` the same way, without a value. Boxing the validator instead breaks built-ins like `validate::extends_string`.
+  `check_config` the same way, without a value. Boxing the validator instead breaks built-ins like
+  `validate::extends_string`.
 - **A doc comment keeps the line structure the author wrote.** Renderers depend on it — a JSDoc
   block or a template comment that was several lines has to stay several lines, and collapsing it
   breaks markdown lists and paragraph breaks. A block comment (`/** ... */`) arrives as a single
@@ -555,12 +561,12 @@ These were deliberated and settled. If something looks wrong, it probably isn't.
 - All three derives declare `serde` as a helper attribute, so `#[serde(...)]` is accepted on a type
   that derives only `Config`. Two derives declaring the same helper is fine — serde's own
   `Serialize`/`Deserialize` pair does it.
-- A tagged enum variant is a `SchemaType::Tagged`, a `TaggedType` holding its `TagFormat`, its
-  name, the tag's `env_var`, and its value, untouched. The derive never builds a struct around the
-  value, as a named type's schema is shared by every type that holds it, and the first one
-  registered wins, so a tag or docs written onto it leak into all of them. An externally tagged unit
-  is still a `Literal`, and an untagged variant its value. `partialize()` and `partialize_schema`
-  only reach the value, as the tag is always written, so no struct field is mistaken for a tag.
+- A tagged enum variant is a `SchemaType::Tagged`, a `TaggedType` holding its `TagFormat`, its name,
+  the tag's `env_var`, and its value, untouched. The derive never builds a struct around the value,
+  as a named type's schema is shared by every type that holds it, and the first one registered wins,
+  so a tag or docs written onto it leak into all of them. An externally tagged unit is still a
+  `Literal`, and an untagged variant its value. `partialize()` and `partialize_schema` only reach
+  the value, as the tag is always written, so no struct field is mistaken for a tag.
 - `TaggedType::to_schema` is the struct serde writes, which `render_tagged` renders by default. An
   internally tagged named struct becomes `{ tag, <Name>: value }`, with the value as a `flatten`
   field (`{ type: 'git' } & GitSource`), and a struct of its own gets the tag added. Renderers that
@@ -575,12 +581,12 @@ These were deliberated and settled. If something looks wrong, it probably isn't.
   with everything in it, so without the mark an internally tagged nested config's module came out
   full: every property required and its aliases dropped.
 - A Pkl class that flattens a named struct `extends` that struct's module (`render_class`, and
-  `collect_class_bases` opens it), as a module flattening one does, so an internally tagged
-  variant is `class SourceGit extends GitSource { type: "git" }`. Folding the fields in would declare
-  them as a class does, in full, which a partial can't satisfy. Pkl lets a class extend an `open
-  module`.
-- A renderer handles a `flatten` field wherever a struct is rendered, not only for a named one at the
-  root: a variant's struct holds one for the tag above, as a named variant may for its own fields.
+  `collect_class_bases` opens it), as a module flattening one does, so an internally tagged variant
+  is `class SourceGit extends GitSource { type: "git" }`. Folding the fields in would declare them
+  as a class does, in full, which a partial can't satisfy. Pkl lets a class extend an `open module`.
+- A renderer handles a `flatten` field wherever a struct is rendered, not only for a named one at
+  the root: a variant's struct holds one for the tag above, as a named variant may for its own
+  fields.
 - Unit enums must stay externally tagged — `#[serde(untagged)]` on a unit-only enum makes variants
   deserializable only from `null`.
 - Serde deserializes a flattened `Option` with `T::deserialize(..).ok()`, so any error becomes
@@ -597,16 +603,17 @@ These were deliberated and settled. If something looks wrong, it probably isn't.
   derive. Serialize stays derived in both cases, which is what keeps a literal union round-tripping.
 - With `schema_serde`, every shape struct (and `Schema`, `SchemaField`) has a container-level
   `serde(default)`, so hand-written schema JSON may leave any field out, and field-level attributes
-  only carry `skip_serializing_if`. `LiteralType` is the exception, as `LiteralValue` has no default.
-  A new field on a shape needs a `Default` that is a valid schema, as an absent one takes it.
+  only carry `skip_serializing_if`. `LiteralType` is the exception, as `LiteralValue` has no
+  default. A new field on a shape needs a `Default` that is a valid schema, as an absent one takes
+  it.
 - `SchemaField` metadata is derive-time only; `partialize_schema` at runtime is what turns a full
   schema into a partial one.
 - A literal `#[setting(default)]` is recorded in `SchemaField.default`, never in the schema of the
-  field's type, because a named type's schema is registered once and shared by every field that
-  uses it, so a field default there leaks to the others. Renderers read
-  `SchemaField::get_default`. For the same reason a nullable union doesn't report the default of a
-  named type it holds (`Option<Mode>` has no default), and `partialize_schema` copies a field's
-  default onto it before making it nullable.
+  field's type, because a named type's schema is registered once and shared by every field that uses
+  it, so a field default there leaks to the others. Renderers read `SchemaField::get_default`. For
+  the same reason a nullable union doesn't report the default of a named type it holds
+  (`Option<Mode>` has no default), and `partialize_schema` copies a field's default onto it before
+  making it nullable.
 - `StructType.partial` means "refers to a partial config type", **not** "has been partialized".
   `Schema::nullify()` moves a schema's name into the union variant it creates — surprising when
   asserting on partial schemas.
@@ -617,18 +624,18 @@ These were deliberated and settled. If something looks wrong, it probably isn't.
   alongside the type it points at. `Schema::partialize` sets `Reference.partial`, and
   `partialize_schema` reads it to apply the `Partial` prefix — without both halves the partial
   schema `$ref`s a type that was never rendered.
-- `EnumType.values` is a *derived subset* of `EnumType.variants` — variants with a non-literal schema
-  (`#[setting(null)]`) contribute no value, so the two differ in length. `default_index` indexes
-  `variants`; always read it back through `EnumType::get_default`, never `values[index]`.
+- `EnumType.values` is a _derived subset_ of `EnumType.variants` — variants with a non-literal
+  schema (`#[setting(null)]`) contribute no value, so the two differ in length. `default_index`
+  indexes `variants`; always read it back through `EnumType::get_default`, never `values[index]`.
 - A union's unit variant is a `Literal`, which reports no default of its own, so a renderer reads a
   union's default through `UnionType::get_default` (or `Schema::get_default`), which resolves the
   literal at `default_index`. Don't make `Literal` report its value as a default instead: every
   literal-typed field, including the tag of an internally tagged variant, would claim one.
 - `Schema` no longer derefs to `SchemaType` — the accessors it needs (`get_default`, `is_null`,
   `add_field`, …) are forwarded explicitly. Reach for `schema.ty` when you want the type itself.
-- `schema_name` must be unique per type; `SchemaGenerator::add` panics on a collision because schemas
-  are keyed by name and the loser would silently vanish behind the winner's `$ref`s. Adding the same
-  type twice is fine, as is a recursive type registering itself at several depths.
+- `schema_name` must be unique per type; `SchemaGenerator::add` panics on a collision because
+  schemas are keyed by name and the loser would silently vanish behind the winner's `$ref`s. Adding
+  the same type twice is fine, as is a recursive type registering itself at several depths.
 - Before adding a `Schematic` impl, serialize the type and look at the output. A schema describes
   what serde accepts, not what the type looks like — `Duration` and `SystemTime` spent a long time
   modelled as strings while encoding as `{ secs, nanos }`, which made the generated JSON Schema
@@ -636,19 +643,20 @@ These were deliberated and settled. If something looks wrong, it probably isn't.
   `{"Unix": [bytes]}`, not a string.
 - A parent must reach a nested config through a method a hand-written `PartialConfig` would
   override, not only the hidden ones the derive implements. Nested validation goes through the
-  public `validate` (re-pathing its errors), and `internal::layers::nested_env_values` calls `env_values`
-  without a prefix, as the hidden `env_values_with_prefix` defaults to it. Don't make a public
-  method's default call a hidden one whose default calls it back, as a partial overriding neither
-  would recurse.
+  public `validate` (re-pathing its errors), and `internal::layers::nested_env_values` calls
+  `env_values` without a prefix, as the hidden `env_values_with_prefix` defaults to it. Don't make a
+  public method's default call a hidden one whose default calls it back, as a partial overriding
+  neither would recurse.
 - A nested config receives its parent's context, as the managers require `Context = Ctx`, unless
   `#[setting(nested, context = func)]` maps it (`Value::context_fn`). Then every call that hands a
   context to the child goes through `func(context)`, and the managers' `*_with` methods take it
   explicitly. Keep the two paths in step: a new call that passes `context` to a nested config must
   use `Value::get_nested_context` / `get_nested_method`, or a mapped config gets the wrong type.
-- `StructType.fields` is an `IndexMap` so the *model* keeps declaration order, but renderers iterate
-  `StructType::sorted_fields()` so *output* stays alphabetical. Both halves are deliberate: the model
-  preserves what the user wrote, the generated file stays stable no matter how the type is ordered.
-  A new renderer that iterates `fields` directly will silently reintroduce declaration-ordered output.
+- `StructType.fields` is an `IndexMap` so the _model_ keeps declaration order, but renderers iterate
+  `StructType::sorted_fields()` so _output_ stays alphabetical. Both halves are deliberate: the
+  model preserves what the user wrote, the generated file stays stable no matter how the type is
+  ordered. A new renderer that iterates `fields` directly will silently reintroduce
+  declaration-ordered output.
 - Internally-tagged enums with tuple variants don't compile (serde rejects them). Core doesn't
   currently catch this at derive time.
 - A `MergeList` is known by name (`Value::is_merge_list`), like the layers, and merged with
@@ -667,6 +675,6 @@ These were deliberated and settled. If something looks wrong, it probably isn't.
 
 ## Docs
 
-User-facing documentation lives in `book/src/` — `config/index.md`, `config/partial.md`,
-`config/nested.md`, `config/struct/*.md` (default, env, extend, merge, transform, validate),
-`config/enum/*.md`. When changing user-visible behavior, check whether the book states otherwise.
+User-facing documentation lives in https://github.com/moonrepo/website. When changing user-visible
+behavior, check whether the website states otherwise, ONLY if the checkout exists locally (typically
+within `~/Projects`).
