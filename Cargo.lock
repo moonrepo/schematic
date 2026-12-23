@@ -1710,7 +1710,7 @@ dependencies = [
 
 [[package]]
 name = "schematic"
-version = "0.21.3"
+version = "0.21.4"
 dependencies = [
  "arrayvec",
  "chrono",
@@ -1753,7 +1753,7 @@ dependencies = [
 
 [[package]]
 name = "schematic_core"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "convert_case",
  "darling",
@@ -1767,7 +1767,7 @@ dependencies = [
 
 [[package]]
 name = "schematic_macros"
-version = "0.21.3"
+version = "0.21.4"
 dependencies = [
  "arrayvec",
  "hashbrown",
@@ -1783,7 +1783,7 @@ dependencies = [
 
 [[package]]
 name = "schematic_types"
-version = "0.13.3"
+version = "0.13.4"
 dependencies = [
  "arrayvec",
  "chrono",
@@ -2193,7 +2193,7 @@ checksum = "8f50febec83f5ee1df3015341d8bd429f2d1cc62bcba7ea2076759d315084683"
 
 [[package]]
 name = "test_app"
-version = "0.20.3"
+version = "0.20.4"
 dependencies = [
  "chrono",
  "miette",
