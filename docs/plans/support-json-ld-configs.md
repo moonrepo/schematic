@@ -1,6 +1,6 @@
 # Load JSON-LD config files
 
-**Status:** Based on `d43c5720` · Implementing since `d7e12246` · 1 of 5 steps done
+**Status:** Based on `d43c5720` · Implementing since `d7e12246` · 2 of 5 steps done
 
 ## Goal
 
@@ -65,6 +65,9 @@ There are no specs in `docs/specs`.
 - **Unsupported JSON-LD features are errors**, following the project's preference for loud failure.
   The exception is a term's `@type`, `@set`, and `@list`, which are accepted without effect, as
   they're common and only describe a value that is already written as the config expects.
+- **`@vocab` can't use a prefix that the same object defines.** This is stricter than the
+  specification, which reads `cfg:` as an absolute IRI there, as the prefix isn't defined yet. Every
+  key would then get a wrong IRI, which `allow_unknown_fields` would hide.
 - **Part of the `json` feature**, as it adds no dependency. _(Assumption)_
 - **Comments and trailing commas are accepted**, as in `.json`, though the JSON-LD specification
   doesn't allow them. _(Assumption)_
@@ -149,7 +152,9 @@ no vocabulary, as the specification says. A string is an error until step 3. Any
 error. For an object, handle `@version` and `@vocab` first, then the terms:
 
 - `@version` must be `1.1`, and has no effect.
-- `@vocab` is null, or an absolute or prefixed IRI, resolved against the context so far.
+- `@vocab` is null, or an absolute or prefixed IRI, resolved against the context so far. A prefix that
+  the same object defines is an error, as it isn't defined yet, and the specification would silently
+  read it as an absolute IRI.
 - Any other key starting with `@` is an error, including `@base`, `@language`, `@import`,
   `@propagate`, and `@protected`.
 - A term is null, a string, or an object with `@id`, `@type`, `@container`, and `@prefix`. Any other
@@ -161,9 +166,10 @@ error. For an object, handle `@version` and `@vocab` first, then the terms:
     undefined, so `{ "port": "port" }` is allowed.
   - If the term has a `/`, or a `:` that isn't its first or last character, resolving it as if
     undefined must give the same IRI as its `@id`. Otherwise it's an error, so a full IRI can't be
-    redefined.
+    redefined. It can still be null, which drops its key.
   - A string term without `:` or `/` can be a prefix if its IRI ends in one of `:/?#[]@`, or is a
-    blank node. An object term can only with `"@prefix": true`, and `@prefix` must be a boolean.
+    blank node. An object term can only with `"@prefix": true`. `@prefix` must be a boolean, and is an
+    error on a term with `:` or `/`, as is `true` on one that aliases `@id` or `@type`.
   - `@type` may be any string, but only `@json` has an effect, as values stay as written.
   - `@container` may be `@set`, `@list`, or `@index`, or an array of one of them. Only `@index` has
     an effect.
