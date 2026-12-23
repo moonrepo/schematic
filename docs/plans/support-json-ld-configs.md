@@ -125,9 +125,9 @@ cases".
 **Resolving a value:** arrays resolve each item, and scalars are returned as they are. For an
 object:
 
-1. If it has `@context`, wherever that sits among the keys, apply it to a copy of the active context
-   and drop the key. This applies to nested objects too, and lasts for that object and everything in
-   it.
+1. If it has `@context`, wherever that sits among the keys, apply it to a new context that inherits
+   from the active one, and drop the key. This applies to nested objects too, and lasts for that
+   object and everything in it.
 2. Rename each remaining key using the table below, keeping the order.
 3. Resolve its value, with two exceptions. If the key's term is `@json`, the value is kept verbatim.
    If it's `@index` and the value is an object, that object's own keys are all data, even `@context`

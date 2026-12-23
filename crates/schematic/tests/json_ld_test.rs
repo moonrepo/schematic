@@ -651,13 +651,30 @@ mod contexts {
     #[test]
     fn defines_nested_terms_with_inherited_ones() {
         let config = load::<KeysConfig>(json!({
-            "@context": { "s": "https://schema.org/", "a": "s:a", "s:x": null },
+            "@context": {
+                "s": "https://schema.org/",
+                "a": "s:a",
+                "s:x": null,
+                "cfg": { "@id": "https://example.com/config#" },
+                "x:y": {},
+                "index": { "@container": "@index" },
+                "json": { "@type": "@json" },
+            },
             "prefix": { "@context": { "b": "s:b" }, "b": 1, "s:c": 1 },
             "term": { "@context": { "b": "a" }, "b": 1 },
             "vocab": { "@context": { "@vocab": "s:v/" }, "b": 1, "a": 1 },
             // An earlier definition keeps the prefix that it was defined with
             "redefined_prefix": { "@context": { "s": "https://s.org/", "b": "s:b" }, "a": 1, "b": 1 },
             "undropped": { "@context": { "s:x": {} }, "s:x": 1 },
+            // Which a key can't use as a prefix
+            "unusable_prefix": { "@context": { "cfg:port": {} }, "cfg:port": 1 },
+            // Has the prefix that's being defined, but is already a term
+            "colon": { "@context": { "x": "x:y" }, "x": 1 },
+            "flags": {
+                "@context": { "listen": "port" },
+                "index": { "listen": { "listen": 1 } },
+                "json": { "listen": { "@graph": [] } },
+            },
             "s:x": 1,
         }));
 
@@ -669,6 +686,12 @@ mod contexts {
                 "vocab": { "https://schema.org/v/b": 1, "https://schema.org/a": 1 },
                 "redefined_prefix": { "https://schema.org/a": 1, "https://s.org/b": 1 },
                 "undropped": { "https://schema.org/x": 1 },
+                "unusable_prefix": { "port": 1 },
+                "colon": { "x:y": 1 },
+                "flags": {
+                    "index": { "listen": { "port": 1 } },
+                    "json": { "listen": { "@graph": [] } },
+                },
             })
         );
     }
