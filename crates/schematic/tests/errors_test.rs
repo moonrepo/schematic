@@ -299,8 +299,7 @@ mod ron {
     }
 }
 
-// Every format feature is enabled here, so the help asks whether a format
-// was registered, as a loader without `new` has none
+// Every format feature is enabled here, so the help never suggests enabling one
 mod no_matching_format {
     use super::*;
     use miette::Diagnostic;

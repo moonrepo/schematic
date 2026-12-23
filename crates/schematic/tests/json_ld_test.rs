@@ -200,6 +200,17 @@ mod documents {
             load_file::<AppConfig>(code, "code.json").unwrap_err(),
             ConfigError::Parser { .. }
         ));
+
+        // Without the JSON format, which is asked first
+        let error = ConfigLoader::<AppConfig>::default()
+            .add_format(JsonLdFormat::new(VOCAB))
+            .code(code, "code.json")
+            .unwrap()
+            .load()
+            .err()
+            .unwrap();
+
+        assert!(matches!(error, ConfigError::NoMatchingFormat { .. }));
     }
 
     #[test]
@@ -409,6 +420,19 @@ mod keys {
     }
 
     #[test]
+    fn resolves_a_prefix_ending_in_a_delimiter() {
+        for delimiter in [":", "/", "?", "#", "[", "]", "@"] {
+            let iri = format!("https://schema.org/a{delimiter}");
+
+            assert_key(
+                json!({ "schema": iri }),
+                "schema:port",
+                Some(&format!("{iri}port")),
+            );
+        }
+    }
+
+    #[test]
     fn keeps_anything_else_with_a_colon() {
         assert_key(json!({}), "cfg:port", Some("cfg:port"));
         assert_key(json!({}), "cfg:", Some("cfg:"));
@@ -437,6 +461,15 @@ mod keys {
             "port",
             Some("https://schema.org/port"),
         );
+
+        // Unlike `@` followed only by letters, which has no meaning
+        for key in ["@scope/pkg", "@"] {
+            assert_key(
+                json!({ "@vocab": "https://schema.org/" }),
+                key,
+                Some(&format!("https://schema.org/{key}")),
+            );
+        }
     }
 
     #[test]
@@ -594,6 +627,77 @@ mod contexts {
         );
     }
 
+    // A key can only use a prefix that's allowed to be one, but a term isn't checked
+    #[test]
+    fn applies_any_prefix_with_an_iri_to_a_term_without_an_id() {
+        let cfg = json!({ "@id": "https://example.com/config#" });
+
+        for definition in [
+            json!({ "@type": "http://www.w3.org/2001/XMLSchema#integer" }),
+            json!({ "@id": "cfg:port" }),
+            json!("cfg:port"),
+        ] {
+            for context in [
+                json!({ "cfg": cfg, "cfg:port": definition }),
+                json!({ "cfg:port": definition, "cfg": cfg }),
+                json!([{ "cfg": cfg }, { "cfg:port": definition }]),
+            ] {
+                assert_key(context.clone(), "cfg:port", Some("port"));
+                // A key that isn't a term still can't use the prefix
+                assert_key(context, "cfg:host", Some("cfg:host"));
+            }
+        }
+
+        for (cfg, expected) in [
+            (json!("https://schema.org"), "https://schema.orgport"),
+            (
+                json!({ "@id": "https://schema.org/", "@prefix": false }),
+                "https://schema.org/port",
+            ),
+        ] {
+            assert_key(
+                json!({ "cfg": cfg, "cfg:port": {} }),
+                "cfg:port",
+                Some(expected),
+            );
+        }
+
+        // Neither has an IRI
+        for cfg in [json!(null), json!("@type")] {
+            assert_key(
+                json!({ "cfg": cfg, "cfg:port": {} }),
+                "cfg:port",
+                Some("cfg:port"),
+            );
+        }
+    }
+
+    #[test]
+    fn limits_how_many_terms_refer_to_each_other() {
+        // Each is written before the one it refers to
+        let create_context = |count: usize| {
+            let mut context = serde_json::Map::new();
+
+            for index in 0..count - 1 {
+                context.insert(format!("t{index}"), json!(format!("t{}", index + 1)));
+            }
+
+            context.insert(format!("t{}", count - 1), json!("port"));
+
+            Value::Object(context)
+        };
+
+        assert_key(create_context(128), "t0", Some("port"));
+
+        for count in [129, 5000] {
+            assert_context_error(
+                create_context(count),
+                ".t128",
+                "the term `t128` is in a chain of more than 128 terms, each referring to the next",
+            );
+        }
+    }
+
     #[test]
     fn errors_for_a_cycle() {
         assert_context_error(
@@ -643,6 +747,25 @@ mod contexts {
         assert_key(context.clone(), "a/b", Some("a/b"));
         assert_key(context.clone(), ":x", Some("host"));
         assert_key(context, "y:", Some("host"));
+
+        // Written before the prefix that its IRI is checked with
+        assert_key(
+            json!({
+                "cfg:port": "https://example.com/config#port",
+                "cfg": "https://example.com/config#",
+            }),
+            "cfg:port",
+            Some("port"),
+        );
+        // It's checked as a key is resolved, which can't use this prefix
+        assert_context_error(
+            json!({
+                "cfg": { "@id": "https://example.com/config#" },
+                "cfg:port": "https://example.com/config#port",
+            }),
+            ".cfg:port",
+            "a term with a `:` or `/` must keep its own IRI, so `cfg:port` can't be redefined as `https://example.com/config#port`",
+        );
     }
 
     #[test]
@@ -881,6 +1004,23 @@ mod contexts {
         assert_eq!(config.tags, ["a"]);
         assert_eq!(config.matrix, [[1]]);
         assert_eq!(config.name, "port");
+
+        // The keys within the value are still resolved
+        for definition in [
+            json!({ "@type": "@id" }),
+            json!({ "@type": "http://www.w3.org/2001/XMLSchema#integer" }),
+            json!({ "@container": "@set" }),
+            json!({ "@container": "@list" }),
+        ] {
+            let config = load::<AppConfig>(json!({
+                "@context": { "listen": "port", "server": definition, "servers": definition },
+                "server": { "listen": 1 },
+                "servers": [{ "listen": 2 }],
+            }));
+
+            assert_eq!(config.server.port, 1, "{definition}");
+            assert_eq!(config.servers[0].port, 2, "{definition}");
+        }
     }
 }
 
@@ -1476,6 +1616,21 @@ mod errors {
         assert_eq!(error.path, "servers[0].port");
         assert_eq!(error.message, "invalid type: string \"a\", expected u16");
         assert_eq!(error.span, None);
+    }
+
+    // The key is parsed on its own, so a position would be within it
+    #[test]
+    fn invalid_map_key() {
+        #[derive(Debug, Config)]
+        struct NumberedConfig {
+            names: BTreeMap<u16, String>,
+        }
+
+        assert_error::<NumberedConfig>(
+            json!({ "names": { "70000": "a" } }),
+            "names.70000",
+            "invalid value: integer `70000`, expected u16",
+        );
     }
 
     #[test]

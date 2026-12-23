@@ -72,9 +72,11 @@ There are no specs in `docs/specs`.
 - **Comments and trailing commas are accepted**, as in `.json`, though the JSON-LD specification
   doesn't allow them. _(Assumption)_
 - **Type errors have a path but no code snippet label**, as with Pkl and some YAML errors. Syntax
-  errors do have one. Mapping a renamed key back to its position needs a JSON parser that keeps
-  spans, which is too much for a basic version. The path uses setting names, as validation errors
-  do, so with `listen` as an alias of `port` it says `port`. _(Assumption)_
+  errors do have one. A position within a map key, which `serde_json` adds when it parses a number
+  from one, is removed from the message, as it isn't a position in the file. Mapping a renamed key
+  back to its position needs a JSON parser that keeps spans, which is too much for a basic version.
+  The path uses setting names, as validation errors do, so with `listen` as an alias of `port` it
+  says `port`. _(Assumption)_
 
 ## Steps
 
@@ -163,7 +165,9 @@ error. For an object, handle `@version` and `@vocab` first, then the terms:
   - A string is shorthand for an object with that `@id`. A null `@id` is the same as a null term.
   - An `@id` is resolved like a key, but isn't reduced to a setting name. It must give an IRI,
     `@id`, or `@type`. Without an `@id`, or with one equal to the term, the term is resolved as if
-    undefined, so `{ "port": "port" }` is allowed.
+    undefined, so `{ "port": "port" }` is allowed. The one difference is a term like `cfg:port`: any
+    prefix that the context defines with an IRI applies to it, even one that can't be used as a prefix
+    by a key, as the specification only checks that when resolving keys and `@id`s.
   - If the term has a `/`, or a `:` that isn't its first or last character, resolving it as if
     undefined must give the same IRI as its `@id`. Otherwise it's an error, so a full IRI can't be
     redefined. It can still be null, which drops its key.
@@ -176,7 +180,8 @@ error. For an object, handle `@version` and `@vocab` first, then the terms:
 
 A term may refer to another defined later in the same object, directly or through its prefix. Define
 terms recursively, tracking which are in progress, and fail on a cycle, such as `a` to `b` to `a`,
-or `"a": "a:x"`. This follows the
+or `"a": "a:x"`. Also fail once 128 are in progress, the depth that `serde_json` allows, as a longer
+chain could overflow the stack. This follows the
 [Create Term Definition](https://www.w3.org/TR/json-ld11-api/#create-term-definition) and
 [IRI Expansion](https://www.w3.org/TR/json-ld11-api/#iri-expansion) algorithms, limited to the
 features above.

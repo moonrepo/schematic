@@ -35,6 +35,11 @@ const UNSUPPORTED_KEYWORDS: &[&str] = &[
     "@vocab",
 ];
 
+/// How many terms may be in the middle of being defined, each needed by the one
+/// before it, as every one takes up some of the stack. It's the depth that
+/// `serde_json` allows for nested JSON, which a flat list of terms gets past.
+const MAX_TERM_DEPTH: usize = 128;
+
 /// Parses `.jsonld` files, using their `@context` to work out which setting
 /// each key refers to. Values are read as plain JSON.
 ///
@@ -271,7 +276,11 @@ impl<T: DeserializeOwned> SourceFormat<T> for JsonLdFormat {
             .map_err(|error| create_error(error.path, None, error.message))?;
 
         let result: T = serde_path_to_error::deserialize(document).map_err(|error| {
-            create_error(error.path().to_string(), None, error.inner().to_string())
+            create_error(
+                error.path().to_string(),
+                None,
+                get_value_error_message(error.inner()),
+            )
         })?;
 
         Ok(result)
@@ -550,6 +559,15 @@ impl<'object> TermDefiner<'_, 'object> {
             return Ok(());
         };
 
+        if self.defining.len() == MAX_TERM_DEPTH {
+            return Err(ResolveError {
+                path,
+                message: format!(
+                    "the term `{term}` is in a chain of more than {MAX_TERM_DEPTH} terms, each referring to the next"
+                ),
+            });
+        }
+
         // An earlier context may have defined it, which would otherwise be
         // found when the term is resolved as if undefined
         self.context.terms.remove(term);
@@ -684,6 +702,18 @@ impl<'object> TermDefiner<'_, 'object> {
     ) -> Result<Target, ResolveError> {
         self.define_references(term, id)?;
 
+        // Unlike a key, a term without an `@id` of its own applies any prefix
+        // that has an IRI, even one that isn't allowed to be a prefix
+        if id == term
+            && let Some((prefix, suffix)) = split_prefix(term)
+            && let Some(Term {
+                target: Target::Iri(iri),
+                ..
+            }) = self.context.terms.get(prefix)
+        {
+            return Ok(Target::Iri(format!("{iri}{suffix}")));
+        }
+
         let message = match self.context.resolve_key(id) {
             Ok(target @ (Target::Iri(_) | Target::Keyword(_))) => return Ok(target),
             Ok(_) => format!("`{id}` must be an IRI, `@id`, or `@type`"),
@@ -767,6 +797,25 @@ fn has_inner_colon(key: &str) -> bool {
 fn split_prefix(key: &str) -> Option<(&str, &str)> {
     key.split_once(':')
         .filter(|(prefix, suffix)| *prefix != "_" && !suffix.starts_with("//"))
+}
+
+/// Return the message of an error from deserializing a value. It only has a
+/// position when a map key was parsed as a number, which is within that key and
+/// not the file, so it's removed.
+fn get_value_error_message(error: &serde_json::Error) -> String {
+    let message = error.to_string();
+
+    if error.line() > 0
+        && let Some(message) = message.strip_suffix(&format!(
+            " at line {} column {}",
+            error.line(),
+            error.column()
+        ))
+    {
+        return message.to_owned();
+    }
+
+    message
 }
 
 fn join_key(path: &str, key: &str) -> String {
