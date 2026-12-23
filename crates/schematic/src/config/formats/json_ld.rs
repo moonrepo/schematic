@@ -37,6 +37,70 @@ const UNSUPPORTED_KEYWORDS: &[&str] = &[
 
 /// Parses `.jsonld` files, using their `@context` to work out which setting
 /// each key refers to. Values are read as plain JSON.
+///
+/// It needs a vocabulary IRI, so [`ConfigLoader::new`](crate::ConfigLoader::new)
+/// doesn't register it. Add it with
+/// [`ConfigLoader::add_format`](crate::ConfigLoader::add_format).
+///
+/// ```
+/// use schematic::{Config, ConfigLoader, JsonLdFormat};
+///
+/// #[derive(Config)]
+/// struct AppConfig {
+///     host: String,
+///     port: u16,
+/// }
+///
+/// let result = ConfigLoader::<AppConfig>::new()
+///     .add_format(JsonLdFormat::new("https://example.com/config#"))
+///     .code(
+///         r#"{
+///             "@context": { "listen": "port" },
+///             "host": "localhost",
+///             "listen": 8080
+///         }"#,
+///         "config.jsonld",
+///     )?
+///     .load()?;
+///
+/// assert_eq!(result.config.host, "localhost");
+/// assert_eq!(result.config.port, 8080);
+/// # Ok::<(), schematic::ConfigError>(())
+/// ```
+///
+/// The IRI of a setting is the vocabulary IRI followed by its serde name, at
+/// every level of nesting, so `port` above is `https://example.com/config#port`,
+/// as it would be in a nested config. A key of another vocabulary keeps its full
+/// IRI, like `https://schema.org/name`, so it's an unknown field by default, and
+/// never mistaken for a setting.
+///
+/// This is a basic subset of JSON-LD, not a conforming processor. It supports:
+///
+/// - A `@context` in any object, either inline or the URL of a document
+///   registered with [`with_context`](Self::with_context).
+/// - Terms, prefixes, and `@vocab` within a context. A term set to null drops
+///   its key.
+/// - The keys `@id` and `@type`, and terms that alias them. They're kept as
+///   those names, for a setting that's renamed to one, and their values aren't
+///   resolved.
+///
+/// Any other keyword or feature is an error, like `@graph`, `@base`, or a term
+/// with a `@context` of its own. A `@version` of `1.1`, the `@type` of a term,
+/// and a `@container` of `@set` or `@list` are accepted but have no effect,
+/// other than a `@type` of `@json`, described below.
+///
+/// Only keys are resolved. The context never changes a value, so `"a"` isn't
+/// the same as `["a"]`, and nulls and nested lists are kept.
+///
+/// The keys of a map are resolved like any other, so one that matches a term is
+/// renamed. To prevent that, define a term for the map's own key with either:
+///
+/// - `"@type": "@json"`, which keeps the whole value verbatim.
+/// - `"@container": "@index"`, which only keeps the keys of the map itself. Its
+///   values are still resolved.
+///
+/// A flattened map can't be protected, as its keys are written among those of
+/// the config, so there's no key to define a term for.
 pub struct JsonLdFormat {
     vocab: String,
     /// Documents by the URL that a `@context` refers to them with.
@@ -57,7 +121,8 @@ impl JsonLdFormat {
     /// Register the document that a `@context` refers to with the URL, as
     /// contexts are never fetched. The URL is matched by its exact text, and
     /// the document must be an object with an `@context`, which is applied as
-    /// if it were inline. An invalid document is an error once it's used.
+    /// if it were inline. Anything beside it in the document is ignored. An
+    /// invalid document is an error once it's used.
     pub fn with_context(mut self, url: impl Into<String>, document: Value) -> Self {
         self.contexts.insert(url.into(), document);
         self

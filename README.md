@@ -16,7 +16,8 @@ Get started: https://titon.dev/schematic
 
 ## Configuration
 
-- Supports JSON, TOML, YAML, Pkl, RON, and more formats via serde.
+- Supports JSON, TOML, YAML, Pkl, RON, and more formats via serde, and a basic subset of JSON-LD
+  once its format is registered with the loader.
 - Load sources from the file system or secure URLs.
 - Source layering that merge into a final configuration.
 - Extend additional files through an annotated setting.
