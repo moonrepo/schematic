@@ -448,6 +448,14 @@ mod keys {
         ] {
             assert_key(json!({ "cfg": definition }), "cfg:port", Some("cfg:port"));
         }
+
+        // Its IRI ends in a delimiter, but it's named after itself
+        assert_key(json!({ "cfg#": "cfg#" }), "cfg#:port", Some("cfg#:port"));
+        assert_key(
+            json!([{ "node": "_:n" }, { "@vocab": "node:", "cfg": "cfg" }]),
+            "cfg:port",
+            Some("cfg:port"),
+        );
     }
 
     #[test]
@@ -508,6 +516,19 @@ mod keys {
             json!({ "@context": { "kind": "@type" }, "kind": "a", "@type": "b" }),
             "@type",
             "`kind` and `@type` both refer to `@type`",
+        );
+        // Neither the keys between them nor a dropped one is named
+        assert_error::<AppConfig>(
+            json!({
+                "@context": { "note": null, "listen": "port", "title": "name" },
+                "note": 1,
+                "title": "a",
+                "listen": 1,
+                "tags": [],
+                "port": 2,
+            }),
+            "port",
+            "`listen` and `port` both refer to `port`",
         );
     }
 }
@@ -591,6 +612,135 @@ mod contexts {
             json!({ "servers": [{ "@context": { "p": "port" }, "p": 2 }, { "p": 3 }] }),
             "servers[1].p",
             "unknown field `p`, expected one of `port`, `host`, `env`",
+        );
+    }
+
+    #[test]
+    fn redefines_an_inherited_term_for_its_object() {
+        let config = load::<KeysConfig>(json!({
+            "@context": { "a": "https://schema.org/a", "nested": { "@container": "@index" } },
+            "before": { "a": 1 },
+            "target": { "@context": { "a": "b" }, "a": 1 },
+            "null": { "@context": { "a": null }, "a": 1 },
+            // Rather than what the outer context defined
+            "itself": { "@context": { "a": "a" }, "a": 1 },
+            "without_id": { "@context": { "a": {} }, "a": 1 },
+            "within": { "@context": { "a": "b" }, "c": [{ "a": 1 }] },
+            // No longer an index
+            "flags": { "@context": { "nested": {} }, "nested": { "a": 1 } },
+            "after": { "a": 1 },
+            "a": 1,
+        }));
+
+        assert_eq!(
+            json!(config.rest),
+            json!({
+                "before": { "https://schema.org/a": 1 },
+                "target": { "b": 1 },
+                "null": {},
+                "itself": { "a": 1 },
+                "without_id": { "a": 1 },
+                "within": { "c": [{ "b": 1 }] },
+                "flags": { "nested": { "https://schema.org/a": 1 } },
+                "after": { "https://schema.org/a": 1 },
+                "https://schema.org/a": 1,
+            })
+        );
+    }
+
+    #[test]
+    fn defines_nested_terms_with_inherited_ones() {
+        let config = load::<KeysConfig>(json!({
+            "@context": { "s": "https://schema.org/", "a": "s:a", "s:x": null },
+            "prefix": { "@context": { "b": "s:b" }, "b": 1, "s:c": 1 },
+            "term": { "@context": { "b": "a" }, "b": 1 },
+            "vocab": { "@context": { "@vocab": "s:v/" }, "b": 1, "a": 1 },
+            // An earlier definition keeps the prefix that it was defined with
+            "redefined_prefix": { "@context": { "s": "https://s.org/", "b": "s:b" }, "a": 1, "b": 1 },
+            "undropped": { "@context": { "s:x": {} }, "s:x": 1 },
+            "s:x": 1,
+        }));
+
+        assert_eq!(
+            json!(config.rest),
+            json!({
+                "prefix": { "https://schema.org/b": 1, "https://schema.org/c": 1 },
+                "term": { "https://schema.org/a": 1 },
+                "vocab": { "https://schema.org/v/b": 1, "https://schema.org/a": 1 },
+                "redefined_prefix": { "https://schema.org/a": 1, "https://s.org/b": 1 },
+                "undropped": { "https://schema.org/x": 1 },
+            })
+        );
+    }
+
+    #[test]
+    fn resets_an_inherited_context_for_its_object() {
+        let config = load::<KeysConfig>(json!({
+            "@context": { "a": "https://schema.org/a", "s": "https://schema.org/" },
+            "reset": {
+                "@context": [
+                    { "b": "s:b" },
+                    null,
+                    { "@vocab": "https://example.com/config#", "c": "https://schema.org/c" },
+                ],
+                "a": 1,
+                "b": 1,
+                "c": 1,
+                "s:d": 1,
+            },
+            "after": { "a": 1, "b": 1, "c": 1, "s:d": 1 },
+        }));
+
+        assert_eq!(
+            json!(config.rest),
+            json!({
+                "reset": { "a": 1, "b": 1, "https://schema.org/c": 1, "s:d": 1 },
+                "after": { "https://schema.org/a": 1, "b": 1, "c": 1, "https://schema.org/d": 1 },
+            })
+        );
+
+        assert_error::<KeysConfig>(
+            json!({
+                "@context": { "a": "b" },
+                "reset": { "@context": [null, { "c": "https://schema.org/c" }], "c": 1, "a": 1 },
+            }),
+            "reset.a",
+            "`a` is not defined by the context, which has no `@vocab`",
+        );
+    }
+
+    #[test]
+    fn inherits_through_every_level() {
+        let config = load::<KeysConfig>(json!({
+            "@context": { "a": "a1", "b": "b1", "c": "c1" },
+            "x": {
+                "@context": { "b": "b2", "c": "c2", "@vocab": "https://schema.org/" },
+                "x": {
+                    "@context": { "c": "c3", "d": "a" },
+                    "b": 1, "c": 1, "d": 1, "e": 1,
+                },
+                "a": 1, "b": 1, "c": 1, "d": 1,
+            },
+            "a": 1, "b": 1, "c": 1, "d": 1,
+        }));
+
+        assert_eq!(
+            json!(config.rest),
+            json!({
+                "x": {
+                    "https://schema.org/x": {
+                        "a1": 1,
+                        "https://schema.org/b2": 1,
+                        "https://schema.org/c3": 1,
+                        "https://schema.org/e": 1,
+                    },
+                    "a1": 1,
+                    "https://schema.org/b2": 1,
+                    "https://schema.org/c2": 1,
+                    "https://schema.org/d": 1,
+                },
+                "a1": 1, "b1": 1, "c1": 1, "d": 1,
+            })
         );
     }
 

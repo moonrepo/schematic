@@ -6,6 +6,7 @@ use crate::config::source::*;
 use miette::NamedSource;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -36,8 +37,9 @@ const UNSUPPORTED_KEYWORDS: &[&str] = &[
 ];
 
 /// How many terms may be in the middle of being defined, each needed by the one
-/// before it, as every one takes up some of the stack. It's the depth that
-/// `serde_json` allows for nested JSON, which a flat list of terms gets past.
+/// before it, as every one takes up some of the stack. It's the same number as
+/// the limit that `serde_json` has on nested JSON, which doesn't apply to these,
+/// as the terms are written as a flat list.
 const MAX_TERM_DEPTH: usize = 128;
 
 /// Parses `.jsonld` files, using their `@context` to work out which setting
@@ -162,7 +164,7 @@ impl JsonLdFormat {
         // also in its scope. Not `remove`, which would reorder the keys.
         let scoped = match object.shift_remove("@context") {
             Some(local) => {
-                let mut scoped = context.clone();
+                let mut scoped = context.create_nested();
                 scoped.apply(
                     &local,
                     &join_key(path, "@context"),
@@ -176,7 +178,8 @@ impl JsonLdFormat {
         let context = scoped.as_ref().unwrap_or(context);
 
         let mut resolved = Map::new();
-        let mut written_as: HashMap<String, String> = HashMap::new();
+        // The key that each name in `resolved` was written as, in the same order
+        let mut written_keys: Vec<String> = vec![];
 
         for (key, value) in object {
             let path = join_key(path, &key);
@@ -190,14 +193,19 @@ impl JsonLdFormat {
                 continue;
             };
 
-            if let Some(other) = written_as.get(&name) {
+            // Only looked for once there is one, as it goes through every name
+            if resolved.contains_key(&name)
+                && let Some(index) = resolved.keys().position(|other| *other == name)
+            {
+                let other = &written_keys[index];
+
                 return Err(ResolveError {
                     path,
                     message: format!("`{other}` and `{key}` both refer to `{name}`"),
                 });
             }
 
-            let term = context.terms.get(&key);
+            let term = context.get_term(&key);
 
             let value = match value {
                 value if term.is_some_and(|term| term.is_json) => value,
@@ -213,7 +221,7 @@ impl JsonLdFormat {
                 value => self.resolve_value(value, context, &path)?,
             };
 
-            written_as.insert(name.clone(), key);
+            written_keys.push(key);
             resolved.insert(name, value);
         }
 
@@ -266,8 +274,8 @@ impl<T: DeserializeOwned> SourceFormat<T> for JsonLdFormat {
         })?;
 
         let context = ActiveContext {
-            vocab: Some(self.vocab.clone()),
-            terms: HashMap::new(),
+            vocab: Some(Cow::Borrowed(&self.vocab)),
+            ..Default::default()
         };
 
         // A value holds no location, so neither error below has a span
@@ -305,7 +313,6 @@ enum Target {
     Ignored,
 }
 
-#[derive(Clone)]
 struct Term {
     target: Target,
     is_index: bool,
@@ -314,14 +321,35 @@ struct Term {
 }
 
 /// The vocabulary and terms that apply to an object, from its own `@context`
-/// and those of the objects that hold it.
-#[derive(Clone, Default)]
-struct ActiveContext {
-    vocab: Option<String>,
-    terms: HashMap<String, Term>,
+/// and those of the objects that hold it. Those are borrowed, as a document may
+/// have many nested contexts, and each would otherwise copy every term.
+#[derive(Default)]
+struct ActiveContext<'parent> {
+    /// The context of the object that holds this one, unless it was reset.
+    parent: Option<&'parent ActiveContext<'parent>>,
+    vocab: Option<Cow<'parent, str>>,
+    /// Terms that aren't the parent's. One is `None` while it's being defined,
+    /// which hides the parent's.
+    terms: HashMap<String, Option<Term>>,
 }
 
-impl ActiveContext {
+impl ActiveContext<'_> {
+    /// Create the context of an object within this one's.
+    fn create_nested(&self) -> ActiveContext<'_> {
+        ActiveContext {
+            parent: Some(self),
+            vocab: self.vocab.as_deref().map(Cow::Borrowed),
+            terms: HashMap::new(),
+        }
+    }
+
+    fn get_term(&self, key: &str) -> Option<&Term> {
+        match self.terms.get(key) {
+            Some(term) => term.as_ref(),
+            None => self.parent?.get_term(key),
+        }
+    }
+
     fn resolve_key(&self, key: &str) -> Result<Target, String> {
         if key == "@id" || key == "@type" {
             return Ok(Target::Keyword(key.to_owned()));
@@ -331,7 +359,7 @@ impl ActiveContext {
             return Err(format!("the JSON-LD keyword `{key}` is not supported"));
         }
 
-        if let Some(term) = self.terms.get(key) {
+        if let Some(term) = self.get_term(key) {
             return Ok(term.target.clone());
         }
 
@@ -345,7 +373,7 @@ impl ActiveContext {
                     target: Target::Iri(iri),
                     is_prefix: true,
                     ..
-                }) = self.terms.get(prefix)
+                }) = self.get_term(prefix)
             {
                 return Ok(Target::Iri(format!("{iri}{suffix}")));
             }
@@ -474,7 +502,8 @@ impl ActiveContext {
                 .map_err(|message| ResolveError {
                     path: join_key(path, "@vocab"),
                     message,
-                })?;
+                })?
+                .map(Cow::Owned);
         }
 
         let mut definer = TermDefiner {
@@ -527,8 +556,8 @@ impl ActiveContext {
 
 /// Defines the terms of a context object. A term may refer to another that's
 /// written after it, so each is defined when it's first needed.
-struct TermDefiner<'context, 'object> {
-    context: &'context mut ActiveContext,
+struct TermDefiner<'context, 'parent, 'object> {
+    context: &'context mut ActiveContext<'parent>,
     /// Path to the context object.
     path: &'context str,
     /// Terms that haven't been defined yet.
@@ -537,7 +566,7 @@ struct TermDefiner<'context, 'object> {
     defining: Vec<&'object str>,
 }
 
-impl<'object> TermDefiner<'_, 'object> {
+impl<'object> TermDefiner<'_, '_, 'object> {
     /// Define the term, unless it already is, or the object doesn't have it.
     fn define(&mut self, term: &'object str) -> Result<(), ResolveError> {
         let path = join_key(self.path, term);
@@ -570,13 +599,13 @@ impl<'object> TermDefiner<'_, 'object> {
 
         // An earlier context may have defined it, which would otherwise be
         // found when the term is resolved as if undefined
-        self.context.terms.remove(term);
+        self.context.terms.insert(term.to_owned(), None);
         self.defining.push(term);
 
         let definition = self.create_term(term, definition, path)?;
 
         self.defining.pop();
-        self.context.terms.insert(term.to_owned(), definition);
+        self.context.terms.insert(term.to_owned(), Some(definition));
 
         Ok(())
     }
@@ -676,9 +705,10 @@ impl<'object> TermDefiner<'_, 'object> {
             });
         }
 
-        // Only the string form is a prefix without asking to be, and only when
-        // its IRI ends in a delimiter that a suffix can follow
+        // Only the string form is a prefix without asking to be, and only when it
+        // names another IRI, that ends in a delimiter that a suffix can follow
         if definition.is_string()
+            && id != Some(term)
             && !term.contains([':', '/'])
             && let Target::Iri(iri) = &target
         {
@@ -709,7 +739,7 @@ impl<'object> TermDefiner<'_, 'object> {
             && let Some(Term {
                 target: Target::Iri(iri),
                 ..
-            }) = self.context.terms.get(prefix)
+            }) = self.context.get_term(prefix)
         {
             return Ok(Target::Iri(format!("{iri}{suffix}")));
         }
@@ -731,7 +761,7 @@ impl<'object> TermDefiner<'_, 'object> {
             self.define(id)?;
         }
 
-        if !self.context.terms.contains_key(id)
+        if self.context.get_term(id).is_none()
             && let Some((prefix, _)) = split_prefix(id)
         {
             self.define(prefix)?;
@@ -799,9 +829,10 @@ fn split_prefix(key: &str) -> Option<(&str, &str)> {
         .filter(|(prefix, suffix)| *prefix != "_" && !suffix.starts_with("//"))
 }
 
-/// Return the message of an error from deserializing a value. It only has a
-/// position when a map key was parsed as a number, which is within that key and
-/// not the file, so it's removed.
+/// Return the message of an error from deserializing a value. A value has no
+/// positions, so any that the error has is within a string that was parsed on its
+/// own, like a map key that's a number, or a setting that parses its string as
+/// JSON. It's not a position in the file, so it's removed.
 fn get_value_error_message(error: &serde_json::Error) -> String {
     let message = error.to_string();
 

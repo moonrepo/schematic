@@ -72,8 +72,9 @@ There are no specs in `docs/specs`.
 - **Comments and trailing commas are accepted**, as in `.json`, though the JSON-LD specification
   doesn't allow them. _(Assumption)_
 - **Type errors have a path but no code snippet label**, as with Pkl and some YAML errors. Syntax
-  errors do have one. A position within a map key, which `serde_json` adds when it parses a number
-  from one, is removed from the message, as it isn't a position in the file. Mapping a renamed key
+  errors do have one. A `Value` has no positions, so any that an error has is within a map key that
+  was parsed as a number, or a string that a setting parsed itself. It's removed from the message,
+  as it isn't a position in the file. Mapping a renamed key
   back to its position needs a JSON parser that keeps spans, which is too much for a basic version.
   The path uses setting names, as validation errors do, so with `listen` as an alias of `port` it
   says `port`. _(Assumption)_
@@ -170,9 +171,11 @@ error. For an object, handle `@version` and `@vocab` first, then the terms:
     by a key, as the specification only checks that when resolving keys and `@id`s.
   - If the term has a `/`, or a `:` that isn't its first or last character, resolving it as if
     undefined must give the same IRI as its `@id`. Otherwise it's an error, so a full IRI can't be
-    redefined. It can still be null, which drops its key.
-  - A string term without `:` or `/` can be a prefix if its IRI ends in one of `:/?#[]@`, or is a
-    blank node. An object term can only with `"@prefix": true`. `@prefix` must be a boolean, and is an
+    redefined. It can still be null, which drops its key. This resolves the term as a key, so the
+    difference above doesn't apply: if `cfg` can't be used as a prefix by a key, giving `cfg:port`
+    its full IRI as an `@id` is an error.
+  - A string term without `:` or `/`, other than one equal to its own `@id`, can be a prefix if its
+    IRI ends in one of `:/?#[]@`, or is a blank node. An object term can only with `"@prefix": true`. `@prefix` must be a boolean, and is an
     error on a term with `:` or `/`, as is `true` on one that aliases `@id` or `@type`.
   - `@type` may be any string, but only `@json` has an effect, as values stay as written.
   - `@container` may be `@set`, `@list`, or `@index`, or an array of one of them. Only `@index` has
@@ -180,8 +183,8 @@ error. For an object, handle `@version` and `@vocab` first, then the terms:
 
 A term may refer to another defined later in the same object, directly or through its prefix. Define
 terms recursively, tracking which are in progress, and fail on a cycle, such as `a` to `b` to `a`,
-or `"a": "a:x"`. Also fail once 128 are in progress, the depth that `serde_json` allows, as a longer
-chain could overflow the stack. This follows the
+or `"a": "a:x"`. Also fail once 128 are in progress, the same as `serde_json`'s limit on nested JSON,
+as a longer chain could overflow the stack. This follows the
 [Create Term Definition](https://www.w3.org/TR/json-ld11-api/#create-term-definition) and
 [IRI Expansion](https://www.w3.org/TR/json-ld11-api/#iri-expansion) algorithms, limited to the
 features above.
@@ -265,6 +268,11 @@ and run `cargo build -p schematic` to confirm that it compiles.
   checks for it (step 2).
 - **Integers beyond 64 bits**: become floats in a `Value`, so a `u128` setting can't hold one from a
   `.jsonld` file. Accepted for now.
+- **Many nested contexts**: each borrows the terms of the one it's within and only holds its own, so
+  inherited terms are never copied.
+- **A very long IRI**: a key of another vocabulary is given to serde under its full IRI, so memory
+  grows with the length of the IRI and the number of keys that use it. A 200 KB file made to do this
+  uses hundreds of MB. Accepted, as config files are expected to come from a trusted source.
 
 ## Testing
 
